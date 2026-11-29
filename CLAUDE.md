@@ -18,3 +18,19 @@ Guidelines:
   package isn't available on the configured conda channels.
 - Don't remove existing dependencies without first confirming nothing in the
   codebase still imports them.
+
+## Commit messages
+
+Follow the Blockly / Conventional Commits style for the subject line:
+
+    <type>(<optional-scope>): <summary>
+
+- `<type>` is a short lowercase word for the kind of change. Reuse the types
+  already in this repo's `git log` before inventing a new one (e.g. `feature`,
+  `fix`, `refactor`, `docs`, `chore`).
+- `(<scope>)` is optional. Use it to name the area touched, e.g.
+  `fix(gating): ...` or `analysis(2026-11-27_pipeline-testing): ...`.
+- After the colon, give a lowercase, imperative summary of what changed.
+- Put extra detail in the body, after a blank line.
+- One type per commit. If a change needs two types (e.g. `bugfix: ... feature: ...`),
+  split it into two commits.
