@@ -140,7 +140,7 @@ experiment_data.xlsx layout:
                        where cell_density_g_per_mL is present alongside it —
                        that column is already absolute.
     pairing sheet    — only when run pairing was used (the embedded page's
-                       pair_runs, i.e. the analysis wizard's --pair-runs) and
+                       pair_runs, i.e. the analysis wizard's D2O-paired run) and
                        some sample got a group or run type: runs of one
                        biological sample in different fluids. Columns
                        group_id, run_type (h2o / d2o / optiprep),
@@ -2127,7 +2127,7 @@ def build_embedded_page(parent: tk.Widget, *,
                         records_provider=None,
                         on_busy=None,
                         on_compiled=None,
-                        pair_runs: bool = False) -> ttk.Frame:
+                        pair_runs=False) -> ttk.Frame:
     """
     Build this tool's discover-and-compile UI as a Frame suitable for
     embedding in a larger application, e.g. a wizard page.
@@ -2164,12 +2164,21 @@ def build_embedded_page(parent: tk.Widget, *,
     where samples measured in different fluids (h2o / d2o / optiprep) are
     grouped — optionally, per sample — and its Compile writes the workbook
     with a 'pairing' sheet (see run_pairing). "← Back to annotations" returns
-    to the annotation table with its edits intact.
+    to the annotation table with its edits intact. It may be a bool or a
+    callable() -> bool, read when the annotation table's Done is clicked (a
+    host can offer the choice elsewhere); after changing it, call the
+    returned frame's `refresh_pair_runs()` to relabel an open table's Done.
 
     The returned frame has `primary_action()` (Discover, or Done / Compile
     on whichever table is open) and `is_busy()` for a host's shortcuts.
     """
     page = ttk.Frame(parent)
+
+    def _pairing() -> bool:
+        return bool(pair_runs() if callable(pair_runs) else pair_runs)
+
+    def _done_text() -> str:
+        return 'Next: pair runs →' if _pairing() else 'Done'
 
     top = ttk.Frame(page)
     top.pack(fill=tk.X, padx=8, pady=8)
@@ -2270,7 +2279,7 @@ def build_embedded_page(parent: tk.Widget, *,
 
         def on_result(completed, pairing, annotations, custom_cols,
                      checkbox_cols, ordered_samples):
-            if not (pair_runs and completed):
+            if not (_pairing() and completed):
                 _write(completed, pairing, annotations, custom_cols,
                        checkbox_cols, ordered_samples, None)
                 return
@@ -2381,7 +2390,7 @@ def build_embedded_page(parent: tk.Widget, *,
             coulter_cols, on_result=on_result,
             auto_detect_on_open=auto_detect_names,
             state_path=state_path, seed_xlsx=seed_xlsx,
-            done_text='Next: pair runs →' if pair_runs else 'Done')
+            done_text=_done_text())
         aw.pack(fill=tk.BOTH, expand=True)
 
     discover_btn = ttk.Button(top, text='Discover Samples', command=_discover)
@@ -2404,7 +2413,14 @@ def build_embedded_page(parent: tk.Widget, *,
         else:
             _discover()
 
+    def refresh_pair_runs():
+        """Relabel an open annotation table's Done for the current pair_runs."""
+        for w in panel_container.winfo_children():
+            if isinstance(w, CompileAnnotationWindow):
+                w._done_btn.config(text=_done_text())
+
     page.primary_action = primary_action
+    page.refresh_pair_runs = refresh_pair_runs
     page.is_busy = lambda: busy['value']
     return page
 

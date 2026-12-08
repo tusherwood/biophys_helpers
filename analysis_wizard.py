@@ -22,6 +22,10 @@ Previous / Next walk them in order.
                              / teach the rules with "Review names…").
                              "Continue where I left off" jumps to the first
                              unfinished step after the furthest finished one.
+                             Analysis type: Standard or D2O-paired (adds run
+                             pairing to step 6); Standard unless --pair-runs,
+                             and D2O-paired is selected for an experiment
+                             that already has saved run pairing.
     2. Baseline density   — calculate_baseline_density.py's GUI (embedded)
                              for the fluid baseline density calculation, with
                              its density-category sidebar: group the samples
@@ -66,7 +70,7 @@ Previous / Next walk them in order.
                              compile); a fresh table opens "Auto-detect from
                              names". Done writes in the background with a
                              progress bar (navigation is locked meanwhile)
-                             and then advances. With --pair-runs, Done
+                             and then advances. When D2O-paired, Done
                              ("Next: pair runs →") first opens a run-pairing
                              table (run_pairing.py): group each sample with
                              its runs in other fluids (h2o / d2o / optiprep),
@@ -115,7 +119,7 @@ in-progress work is preserved when navigating back and forth.
 
 Usage:
     python analysis_wizard.py
-    python analysis_wizard.py --pair-runs   # add run pairing after annotation
+    python analysis_wizard.py --pair-runs   # start with "D2O-paired" selected
 """
 import argparse
 import os
@@ -134,6 +138,7 @@ import desktop_notify
 import experiment_status as es
 import gate_experiments_inplace
 import new_analysis_dir
+import run_pairing
 import sample_name_parser
 import sample_qc
 import user_state
@@ -644,7 +649,7 @@ class OverviewPage(ttk.Frame):
     checklist, sample-name check, Continue and the analysis log."""
 
     def __init__(self, parent, *, superdir_var: tk.StringVar, wizard_ref, stage_steps: dict,
-                 summary_step: int | None = None):
+                 summary_step: int | None = None, pair_runs_var: tk.BooleanVar | None = None):
         super().__init__(parent)
         self._superdir = superdir_var
         self._wiz = wizard_ref           # callable() -> Wizard
@@ -667,6 +672,18 @@ class OverviewPage(ttk.Frame):
         newest = ttk.Button(form, text='Newest in raw_data', command=self._pick_newest)
         newest.grid(row=0, column=4, padx=(6, 0))
         Tooltip(newest, f'The latest date-named folder in {new_analysis_dir.RAW_DATA_DIR}')
+
+        if pair_runs_var is not None:
+            mode = ttk.LabelFrame(self, text='Analysis type')
+            mode.pack(fill=tk.X, padx=8, pady=(8, 0))
+            ttk.Radiobutton(mode, text='Standard', variable=pair_runs_var,
+                            value=False).pack(side=tk.LEFT, padx=6, pady=4)
+            ttk.Radiobutton(mode, text='D2O-paired (h2o / d2o / optiprep runs)',
+                            variable=pair_runs_var, value=True).pack(
+                side=tk.LEFT, padx=(12, 6), pady=4)
+            ttk.Label(mode, text='D2O-paired adds a run-pairing table after sample annotation '
+                                 'in the compile step (a "pairing" sheet in the workbook).',
+                      foreground='#555').pack(side=tk.LEFT, padx=12)
 
         self._table = ttk.Frame(self)
         self._table.pack(fill=tk.X, padx=8, pady=(12, 4))
@@ -1085,9 +1102,11 @@ def parse_cli_args(argv=None) -> argparse.Namespace:
         description='Walk through the full analysis pipeline for one experiment.')
     parser.add_argument(
         '--pair-runs', action='store_true',
-        help='After sample annotation in the compile step, pair runs of one sample '
-             'measured in different fluids (h2o / d2o / optiprep); written to a '
-             '"pairing" sheet in experiment_data.xlsx. Pairing is optional per sample.')
+        help='Start with "D2O-paired" selected as the analysis type on the Overview '
+             'page (it can be chosen there too): after sample annotation in the '
+             'compile step, pair runs of one sample measured in different fluids '
+             '(h2o / d2o / optiprep), written to a "pairing" sheet in '
+             'experiment_data.xlsx. Pairing is optional per sample.')
     return parser.parse_args(argv)
 
 
@@ -1113,6 +1132,10 @@ def main():
     # Density categories, shared by step 2 (assigning) and step 3 (review /
     # copy to SMRFXMAnalysis' batch window).
     categories = density_categories.CategoryModel()
+    # Analysis type from the Overview page: D2O-paired adds the run-pairing
+    # table to the compile step. Standard unless --pair-runs; an experiment
+    # that already has saved run pairing selects D2O-paired when opened.
+    pair_runs_var = tk.BooleanVar(value=args.pair_runs)
     batch_window = density_categories.BatchWindowLauncher()
     records_cache = sample_qc.RecordsCache()
     pages: dict = {}           # page objects step builders hand back for later calls
@@ -1149,7 +1172,8 @@ def main():
     def build_overview(parent):
         pages['overview'] = OverviewPage(
             parent, superdir_var=experiment_superdir, wizard_ref=wiz_,
-            stage_steps=STAGE_STEPS, summary_step=SUMMARY_STEP)
+            stage_steps=STAGE_STEPS, summary_step=SUMMARY_STEP,
+            pair_runs_var=pair_runs_var)
         return pages['overview']
 
     def _on_show_overview():
@@ -1346,7 +1370,7 @@ def main():
         details = [f'annotation columns: {", ".join(cols) if cols else "none"}']
         if info['coulter_pairs']:
             details.append(f'{info["coulter_pairs"]} sample(s) paired with a Coulter column')
-        if args.pair_runs:
+        if pair_runs_var.get():
             details.append(f'run pairing: {info.get("run_groups", 0)} group(s) '
                            f'(pairing sheet)' if info.get('run_groups') else
                            'run pairing: no groups')
@@ -1373,7 +1397,7 @@ def main():
             on_done=_compiled, auto_detect_names=True,
             records_provider=records_cache.get,
             on_busy=_compile_busy, on_compiled=_compile_logged,
-            pair_runs=args.pair_runs)
+            pair_runs=pair_runs_var.get)
         pages['compile'] = page
         return page
 
@@ -1464,6 +1488,7 @@ def main():
          # compiled dir on disk doesn't count).
          'requires_finalize': True,
          'finalize_hint': 'Click "Done" below to compile; Next unlocks once it finishes.',
+         'on_show': lambda: pages['compile'].refresh_pair_runs(),
          'primary': lambda: pages['compile'].primary_action()},
         {'title': 'New Analysis Dir', 'builder': build_new_analysis_dir, 'stage': 'new_dir',
          'primary': lambda: pages['new_dir'].primary_action()},
@@ -1489,6 +1514,8 @@ def main():
         wiz.mark_incomplete(COMPILE_STEP)    # another experiment: compile it first
         if sd is not None:
             user_state.add_recent_experiment(sd)
+            if (sd / run_pairing.STATE_FILENAME).is_file():
+                pair_runs_var.set(True)
             wiz.prebuild(1)
         wiz.refresh_status()
         if 'overview' in pages:
