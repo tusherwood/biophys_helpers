@@ -66,7 +66,14 @@ Previous / Next walk them in order.
                              compile); a fresh table opens "Auto-detect from
                              names". Done writes in the background with a
                              progress bar (navigation is locked meanwhile)
-                             and then advances.
+                             and then advances. With --pair-runs, Done
+                             ("Next: pair runs →") first opens a run-pairing
+                             table (run_pairing.py): group each sample with
+                             its runs in other fluids (h2o / d2o / optiprep),
+                             by hand or auto-paired from matching
+                             annotations; any sample may stay unpaired. Its
+                             Compile writes the workbook with a 'pairing'
+                             sheet. Saved as run_pairing.json as you edit.
     7. New analysis dir   — new_analysis_dir.py embedded, using the shared
                              directory as its raw data dir: Create scaffolds
                              the code + data_analysis dirs named after it,
@@ -108,7 +115,9 @@ in-progress work is preserved when navigating back and forth.
 
 Usage:
     python analysis_wizard.py
+    python analysis_wizard.py --pair-runs   # add run pairing after annotation
 """
+import argparse
 import os
 import re
 import shutil
@@ -1071,7 +1080,19 @@ class WindowTracker:
 # Entry point
 # ---------------------------------------------------------------------------
 
+def parse_cli_args(argv=None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description='Walk through the full analysis pipeline for one experiment.')
+    parser.add_argument(
+        '--pair-runs', action='store_true',
+        help='After sample annotation in the compile step, pair runs of one sample '
+             'measured in different fluids (h2o / d2o / optiprep); written to a '
+             '"pairing" sheet in experiment_data.xlsx. Pairing is optional per sample.')
+    return parser.parse_args(argv)
+
+
 def main():
+    args = parse_cli_args()
     root = tk.Tk()
     root.title('Biophysics Analysis Wizard')
     root.minsize(1200, 760)
@@ -1325,6 +1346,10 @@ def main():
         details = [f'annotation columns: {", ".join(cols) if cols else "none"}']
         if info['coulter_pairs']:
             details.append(f'{info["coulter_pairs"]} sample(s) paired with a Coulter column')
+        if args.pair_runs:
+            details.append(f'run pairing: {info.get("run_groups", 0)} group(s) '
+                           f'(pairing sheet)' if info.get('run_groups') else
+                           'run pairing: no groups')
         if not info['completed']:
             details.append('annotation window closed without Done — no annotations')
         out_dir = Path(info['out_dir'])
@@ -1347,7 +1372,8 @@ def main():
             parent, initial_superdir=experiment_superdir.get(),
             on_done=_compiled, auto_detect_names=True,
             records_provider=records_cache.get,
-            on_busy=_compile_busy, on_compiled=_compile_logged)
+            on_busy=_compile_busy, on_compiled=_compile_logged,
+            pair_runs=args.pair_runs)
         pages['compile'] = page
         return page
 

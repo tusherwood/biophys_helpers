@@ -228,6 +228,20 @@ sessions, along with the window layout (see *Remembered settings* below).
    successful compile advances. Next needs a successful **Done** in this session — an
    existing compiled folder on disk doesn't count, and finalizing new gates or
    switching experiments locks it again. The sidebar can still jump ahead.
+
+   With `--pair-runs`, the annotation table's Done becomes **Next: pair runs →**
+   and opens a run-pairing table: group each sample with its runs in the other
+   fluids (h2o / d2o / optiprep). Run types are detected from the names (or an
+   annotation column holding them) and can be set per cell or with **Set Run
+   Type…**. **Auto-pair from annotations…** groups samples whose annotation
+   values match on the ticked columns (time-like columns are unticked by
+   default, since paired runs are measured at different times). A condition with
+   a repeated run type is left for you to pair by hand. Pairing is optional per
+   sample; Compile only waits on a group of one, a grouped sample with no run
+   type, or a run type twice in a group. **← Back to annotations** keeps both
+   tables' edits. The pairing is saved as you edit
+   (`<experiment>/run_pairing.json`, which also marks a compile stale) and
+   written to the workbook's `pairing` sheet.
 7. **New analysis dir** — `new_analysis_dir.py`'s GUI, using the shared directory as
    its raw data dir (no list picker): **Create** scaffolds the code and
    data_analysis dirs named after it, then offers to copy in its `*_compiled` and
@@ -271,6 +285,7 @@ wizard shows the tail of `%TEMP%\analysis_wizard_batch_window.log`.
 
 ```bash
 python analysis_wizard.py
+python analysis_wizard.py --pair-runs   # pair h2o / d2o / optiprep runs after annotation
 ```
 
 **Running it as an `analysis-wizard` shell command (Windows)**
@@ -924,6 +939,12 @@ experiment_data.xlsx  (Excel workbook — shareable, no HDF5 tooling needed)
                                            buoyant_density
                          buoyant_density is RELATIVE (add the experiment
                          baseline for absolute g/mL)
+  pairing sheet          only after run pairing (the wizard's --pair-runs) with
+                         at least one group or run type: group_id, run_type,
+                         sample_name, sheet_name, n_in_group — one row per
+                         sample with a group or a run type. An unpaired row has
+                         an empty group_id (NaN in pd.read_excel) and
+                         n_in_group 0; samples not listed weren't paired
   README sheet           units, block meaning, and a pandas read recipe
 
 concat_vqvae_cache.pt                every discovered sample's stage-2 crop cache,
@@ -1477,6 +1498,7 @@ These are imported by the scripts above and are not run directly.
 | [`gating/gates.py`](gating/gates.py) | The per-sample gate file format (`<sample>/<timestamp>_gating/<sample>_gate.yaml`) and the GUI-free gate math shared by its writer (`gate_experiments_inplace.py`) and readers (`compile_experiment.py`, `pair_bm_runs.py`). |
 | [`density_categories.py`](density_categories.py) | Density categories for `calculate_baseline_density.py` and the analysis wizard: the category model (saved as `<superdir>/density_categories.json`), the category sidebar and review page, the clipboard payload SMRFXMAnalysis' batch window takes via *Paste category*, the on-disk analysis-status check (h5py), and the launcher for that batch window. |
 | [`experiment_status.py`](experiment_status.py) | Where an experiment is in the pipeline, read from disk (mass, baseline & categories, imaging per category, gating, compile incl. staleness, new analysis dir) — the analysis wizard's Overview and step sidebar. |
+| [`run_pairing.py`](run_pairing.py) | The compile step's optional run-pairing table (the wizard's `--pair-runs`): run-type detection, auto-pairing from annotations, the checks that gate Compile, `<superdir>/run_pairing.json`, and the workbook's `pairing` sheet. |
 | [`sample_qc.py`](sample_qc.py) | The wizard's per-sample QC table and flags, and `RecordsCache`, which keeps `compile_experiment()`'s loaded samples while nothing on disk changes. |
 | [`sample_name_parser.py`](sample_name_parser.py) | GUI-free parser that proposes per-sample metadata from sample directory names (time, drug/dose, osmolarity, flags, word lists, replicate), with the user rules file `~/.biophys_helpers/sample_name_rules.json`; `check_names()` is the wizard's up-front name check (unrecognised tokens, likely typos). |
 | [`auto_metadata_dialog.py`](auto_metadata_dialog.py) | `compile_experiment.py`'s *Auto-detect from names* review dialog (and its rules editor), built on `sample_name_parser.py`; also opened review-only from the wizard's Overview. |

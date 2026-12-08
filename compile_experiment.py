@@ -133,6 +133,14 @@ experiment_data.xlsx layout:
                        (add the experiment baseline for absolute g/mL) except
                        where cell_density_g_per_mL is present alongside it —
                        that column is already absolute.
+    pairing sheet    — only when run pairing was used (the embedded page's
+                       pair_runs, i.e. the analysis wizard's --pair-runs) and
+                       some sample got a group or run type: runs of one
+                       biological sample in different fluids. Columns
+                       group_id, run_type (h2o / d2o / optiprep),
+                       sample_name, sheet_name, n_in_group; unpaired samples
+                       are absent, or listed with an empty group_id if they
+                       have a run type. See run_pairing.py.
     README sheet     — units, block meaning, and a pandas read recipe.
 
 hdf5_key in the metadata sheet replaces - and . with _ so HDF5 key rules are
@@ -168,6 +176,7 @@ from gating.gates import (GATE_KEYS, MASS_GATE_COLUMNS, MASS_GATE_KEYS,
 # byte-identical to what `python concat_vqvae_caches.py <superdir>` produces.
 # It imports no torch and no GUI, so this costs nothing at import time.
 import concat_vqvae_caches as cvc
+import run_pairing
 import tk_gc
 
 
@@ -776,9 +785,11 @@ class CompileAnnotationWindow(ttk.Frame):
                  volume_names, coulter_cols: list, on_result=None,
                  auto_detect_on_open: bool = False,
                  state_path: Path | None = None,
-                 seed_xlsx: Path | None = None):
+                 seed_xlsx: Path | None = None,
+                 done_text: str = 'Done'):
         super().__init__(parent)
         self._on_result = on_result
+        self._done_text = done_text
         self._state_path = Path(state_path) if state_path else None
         self._save_job = None
         self._samples = list(sample_names)
@@ -991,7 +1002,7 @@ class CompileAnnotationWindow(ttk.Frame):
         else:
             self._hide_assigned_var = None
 
-        self._done_btn = tk.Button(btn_frame, text="Done", command=self._finish)
+        self._done_btn = tk.Button(btn_frame, text=self._done_text, command=self._finish)
         self._done_btn.pack(side=tk.RIGHT)
 
     def _setup_columns(self):
@@ -1840,9 +1851,12 @@ def _write_output(superdir: Path, sample_records: list,
                   ordered_samples: list | None = None,
                   save_vqvae: bool = True,
                   column_sources: dict | None = None,
-                  progress=None) -> Path:
+                  progress=None,
+                  run_pairs: dict | None = None) -> Path:
     """`column_sources`: {annotation column: sample-name parser rule} for
     the columns auto-detected from sample names, listed in the README.
+    `run_pairs`: {sample: {'group', 'run_type'}} from run_pairing's panel;
+    written as the 'pairing' sheet when any sample has a group or run type.
     `progress(fraction, text)`, if given, is called as the write advances
     (0..1) — the embedded GUI runs this in a worker thread with a progress
     bar; it must not touch Tk itself."""
@@ -1875,11 +1889,14 @@ def _write_output(superdir: Path, sample_records: list,
     out_dir.mkdir()
     xlsx_path      = out_dir / 'experiment_data.xlsx'
 
-    # Assign each sample an Excel-legal, unique worksheet name. 'metadata' and
-    # 'readme' are reserved so a sample can never collide with them.
-    taken_sheets = {'metadata', 'readme'}
+    # Assign each sample an Excel-legal, unique worksheet name. 'metadata',
+    # 'readme' and 'pairing' are reserved so a sample can never collide with
+    # them.
+    taken_sheets = {'metadata', 'readme', run_pairing.SHEET_NAME}
     sheet_names = {rec['name']: _safe_sheet_name(rec['name'], taken_sheets)
                    for rec in sample_records}
+    pairing_df = run_pairing.pairing_sheet(
+        run_pairs or {}, sheet_names, [rec['name'] for rec in sample_records])
 
     meta_rows = []
     for rec in sample_records:
@@ -1937,6 +1954,8 @@ def _write_output(superdir: Path, sample_records: list,
 
     with pd.ExcelWriter(str(xlsx_path), engine='openpyxl') as xw:
         meta_df.to_excel(xw, sheet_name='metadata', index=False)
+        if not pairing_df.empty:
+            pairing_df.to_excel(xw, sheet_name=run_pairing.SHEET_NAME, index=False)
 
         n_recs = max(len(sample_records), 1)
         for i_rec, rec in enumerate(sample_records):
@@ -1980,6 +1999,16 @@ def _write_output(superdir: Path, sample_records: list,
                 [('Auto-detected columns',
                   'Parsed from the sample names (then editable in the GUI): '
                   + '; '.join(f'meta_{c} <- {s}' for c, s in sources.items()))],
+                columns=readme_df.columns)], ignore_index=True)
+        if not pairing_df.empty:
+            n_groups = pairing_df.loc[pairing_df.group_id != '', 'group_id'].nunique()
+            readme_df = pd.concat([readme_df, pd.DataFrame(
+                [('pairing sheet',
+                  f'Runs of one biological sample in different fluids ({n_groups} group(s)). '
+                  'One row per sample with a group or a run type: group_id (G01, ...; '
+                  'empty = not paired), run_type (h2o / d2o / optiprep), sample_name '
+                  '(joins the metadata sheet), sheet_name, n_in_group (0 = not paired). '
+                  'Samples not listed were not paired.')],
                 columns=readme_df.columns)], ignore_index=True)
         readme_df.to_excel(xw, sheet_name='README', index=False)
         report(wb_end - 0.05, 'Saving the workbook')
@@ -2069,7 +2098,8 @@ def build_embedded_page(parent: tk.Widget, *,
                         auto_detect_names: bool = False,
                         records_provider=None,
                         on_busy=None,
-                        on_compiled=None) -> ttk.Frame:
+                        on_compiled=None,
+                        pair_runs: bool = False) -> ttk.Frame:
     """
     Build this tool's discover-and-compile UI as a Frame suitable for
     embedding in a larger application, e.g. a wizard page.
@@ -2098,10 +2128,18 @@ def build_embedded_page(parent: tk.Widget, *,
     `on_busy(bool)` is called when that write starts / ends (e.g. a wizard
     locks its navigation), and `on_compiled(info)` after a successful write,
     before `on_done`, with a dict: out_dir, n_samples, custom_cols,
-    column_sources, checkbox_cols, coulter_pairs, completed.
+    column_sources, checkbox_cols, coulter_pairs, completed, run_groups (the
+    number of run-pairing groups written).
 
-    The returned frame has `primary_action()` (Discover, or Done once the
-    annotation table is open) and `is_busy()` for a host's shortcuts.
+    `pair_runs` adds a step after annotation: the annotation table's Done
+    (relabelled "Next: pair runs →") swaps in a run_pairing.RunPairingPanel,
+    where samples measured in different fluids (h2o / d2o / optiprep) are
+    grouped — optionally, per sample — and its Compile writes the workbook
+    with a 'pairing' sheet (see run_pairing). "← Back to annotations" returns
+    to the annotation table with its edits intact.
+
+    The returned frame has `primary_action()` (Discover, or Done / Compile
+    on whichever table is open) and `is_busy()` for a host's shortcuts.
     """
     page = ttk.Frame(parent)
 
@@ -2200,12 +2238,43 @@ def build_embedded_page(parent: tk.Widget, *,
             return
 
         save_vqvae = True
+        pair_panel: list = []    # the RunPairingPanel, once built
 
         def on_result(completed, pairing, annotations, custom_cols,
                      checkbox_cols, ordered_samples):
+            if not (pair_runs and completed):
+                _write(completed, pairing, annotations, custom_cols,
+                       checkbox_cols, ordered_samples, None)
+                return
+            # Pairing step: keep the annotation table (packed away) so Back
+            # returns to it as it was.
+            args = (completed, pairing, annotations, custom_cols,
+                    checkbox_cols, ordered_samples)
+
+            def back():
+                pair_panel[0].pack_forget()
+                aw.pack(fill=tk.BOTH, expand=True)
+                aw._done_btn.config(state=tk.NORMAL)
+
+            def done(assignments):
+                _write(*args, assignments)
+
+            if not pair_panel:
+                pair_panel.append(run_pairing.RunPairingPanel(
+                    panel_container, [r['name'] for r in records],
+                    state_path=superdir / run_pairing.STATE_FILENAME))
+            panel = pair_panel[0]
+            panel._on_back, panel._on_done = back, done
+            panel.set_annotations(annotations, custom_cols, ordered_samples)
+            aw.pack_forget()
+            panel.pack(fill=tk.BOTH, expand=True)
+
+        def _write(completed, pairing, annotations, custom_cols,
+                   checkbox_cols, ordered_samples, run_pairs):
             note = ('Closed without Done — compiling without annotations or '
                     'Coulter associations. ' if not completed else '')
             column_sources = dict(aw.column_sources)
+            run_groups = len({a['group'] for a in (run_pairs or {}).values() if a['group']})
             _set_status(f'{note}Compiling…', kind='progress')
             _set_busy(True)
 
@@ -2220,7 +2289,8 @@ def build_embedded_page(parent: tk.Widget, *,
                         superdir, records, pairing, annotations, custom_cols,
                         checkbox_cols, ordered_samples, save_vqvae,
                         column_sources=column_sources,
-                        progress=lambda f, text: msgs.put(('progress', f, text)))
+                        progress=lambda f, text: msgs.put(('progress', f, text)),
+                        run_pairs=run_pairs)
                     msgs.put(('done', out))
                 except Exception as exc:   # reported in the page, not just a traceback
                     import traceback
@@ -2248,7 +2318,9 @@ def build_embedded_page(parent: tk.Widget, *,
                 if finished[0] == 'error':
                     _set_status(f'Compile failed: {finished[1]} — fix the problem and click '
                                 f'Done again.', kind='error')
-                    if aw.winfo_exists():
+                    if run_pairs is not None and pair_panel and pair_panel[0].winfo_exists():
+                        pair_panel[0].enable_done()
+                    elif aw.winfo_exists():
                         aw._done_btn.config(state=tk.NORMAL)
                     return
                 out_dir = finished[1]
@@ -2262,7 +2334,8 @@ def build_embedded_page(parent: tk.Widget, *,
                                                if c in custom_cols},
                             'checkbox_cols': sorted(checkbox_cols),
                             'coulter_pairs': sum(1 for v in pairing.values() if v),
-                            'completed': completed})
+                            'completed': completed,
+                            'run_groups': run_groups})
                     except Exception as exc:
                         print(f'  [warn] on_compiled failed: {exc}')
                 if on_done is not None:
@@ -2279,15 +2352,21 @@ def build_embedded_page(parent: tk.Widget, *,
             panel_container, [r['name'] for r in records], volume_names,
             coulter_cols, on_result=on_result,
             auto_detect_on_open=auto_detect_names,
-            state_path=state_path, seed_xlsx=seed_xlsx)
+            state_path=state_path, seed_xlsx=seed_xlsx,
+            done_text='Next: pair runs →' if pair_runs else 'Done')
         aw.pack(fill=tk.BOTH, expand=True)
 
     discover_btn = ttk.Button(top, text='Discover Samples', command=_discover)
     discover_btn.grid(row=2, column=1, sticky='w', pady=(8, 0))
 
     def primary_action():
-        """Discover, or Done when an annotation table is open."""
+        """Discover, or Done / Compile on whichever table is open."""
         if busy['value']:
+            return
+        panels = [w for w in panel_container.winfo_children()
+                  if isinstance(w, run_pairing.RunPairingPanel) and w.winfo_ismapped()]
+        if panels:
+            panels[0].finish()
             return
         windows = [w for w in panel_container.winfo_children()
                    if isinstance(w, CompileAnnotationWindow)]
