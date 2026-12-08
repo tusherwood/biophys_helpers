@@ -21,8 +21,8 @@ Stages (keys) and what counts as done:
     gating    every sample with mass or imaging data has a gate file
     compile   a *_compiled dir exists, and nothing it depends on (gate files,
               the samples' newest CELLGROUPED HDF5s, compile_annotations.json,
-              run_pairing.json) changed after it was written -- otherwise
-              'stale'
+              run_pairing.json, density_categories.json) changed after it was
+              written -- otherwise 'stale'
     new_dir   <DATA_ANALYSIS_DIR>/<experiment>/data/experiment_data.xlsx exists
               (new_analysis_dir.py's paths)
 
@@ -233,6 +233,8 @@ def scan(superdir) -> dict:
             reasons.append('annotations')
         if _mtime(superdir / 'run_pairing.json') > t + 5:
             reasons.append('run pairing')
+        if _mtime(superdir / dc.CATEGORIES_FILENAME) > t + 5:
+            reasons.append('density categories')
         if reasons:
             out['compile'] = StageStatus('compile', STALE,
                                          f'{compiled.name}; {" and ".join(reasons)} changed since '

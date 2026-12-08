@@ -100,6 +100,34 @@ class SheetTests(unittest.TestCase):
     def test_empty(self):
         self.assertTrue(rp.pairing_sheet({}, {}, ['a']).empty)
 
+    def test_density_categories(self):
+        assignments = {'h': {'group': 'G01', 'run_type': 'h2o'},
+                       'd': {'group': 'G01', 'run_type': 'd2o'}}
+        cats = {'h': ('water', 1.0051), 'd': ('Skip', None)}
+        df = rp.pairing_sheet(assignments, {}, ['h', 'd'], categories=cats)
+        self.assertEqual(list(df.density_category), ['water', 'Skip'])
+        self.assertEqual(df.category_mean_density.iloc[0], 1.0051)
+        self.assertTrue(df.category_mean_density.isna().iloc[1])
+
+
+class SampleCategoriesTests(unittest.TestCase):
+    def test_reads_saved_categories(self):
+        import json
+        import tempfile
+        import density_categories as dc
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(dc.sample_categories(tmp), {})
+            (Path(tmp) / dc.CATEGORIES_FILENAME).write_text(json.dumps({'categories': [
+                {'name': 'Skip', 'skip': True, 'mean_density_g_per_mL': None,
+                 'samples': ['s3']},
+                {'name': 'h2o', 'skip': False, 'mean_density_g_per_mL': 1.0049,
+                 'samples': ['s1', 's2']},
+                {'name': 'empty-mean', 'skip': False, 'mean_density_g_per_mL': None,
+                 'samples': ['s4']},
+            ]}), encoding='utf-8')
+            self.assertEqual(dc.sample_categories(tmp), {
+                's1': ('h2o', 1.0049), 's2': ('h2o', 1.0049),
+                's3': (dc.SKIP_NAME, None), 's4': ('empty-mean', None)})
 
 
 if __name__ == '__main__':

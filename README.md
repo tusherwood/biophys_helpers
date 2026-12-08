@@ -929,7 +929,12 @@ splits the drop into its two causes).
 ```
 experiment_data.xlsx  (Excel workbook — shareable, no HDF5 tooling needed)
   metadata sheet         one row per sample (summary + gate values); the
-                         sheet_name column names each sample's worksheet
+                         sheet_name column names each sample's worksheet;
+                         density_category / category_mean_density give the
+                         sample's density category (density_categories.json)
+                         and that category's mean density in g/mL — the media
+                         density its imaging was analysed at (NaN for Skip,
+                         blank for no category)
   <one sheet per sample> three side-by-side blocks, one blank spacer column
                          between them, single header row, columns prefixed so
                          they split back apart in code (df.filter(like='vol_')):
@@ -941,7 +946,8 @@ experiment_data.xlsx  (Excel workbook — shareable, no HDF5 tooling needed)
                          baseline for absolute g/mL)
   pairing sheet          only after run pairing (the wizard's --pair-runs) with
                          at least one group or run type: group_id, run_type,
-                         sample_name, sheet_name, n_in_group — one row per
+                         sample_name, sheet_name, n_in_group,
+                         density_category, category_mean_density — one row per
                          sample with a group or a run type. An unpaired row has
                          an empty group_id (NaN in pd.read_excel) and
                          n_in_group 0; samples not listed weren't paired

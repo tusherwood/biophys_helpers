@@ -35,6 +35,9 @@ has a run type or a group): one row per such sample, in group order —
     sample_name  joins to the metadata sheet
     sheet_name   the sample's worksheet
     n_in_group   number of samples in the group (0 when unpaired)
+    density_category, category_mean_density
+                 the sample's density category and that category's mean
+                 density (g/mL), as in the metadata sheet
 """
 from __future__ import annotations
 
@@ -50,7 +53,8 @@ import pandas as pd
 RUN_TYPES = ['h2o', 'd2o', 'optiprep']
 STATE_FILENAME = 'run_pairing.json'
 SHEET_NAME = 'pairing'
-SHEET_COLUMNS = ['group_id', 'run_type', 'sample_name', 'sheet_name', 'n_in_group']
+SHEET_COLUMNS = ['group_id', 'run_type', 'sample_name', 'sheet_name', 'n_in_group',
+                 'density_category', 'category_mean_density']
 
 # Name tokens (split on '_' and '-') that mean a run type.
 _RUN_TYPE_TOKENS = {'h2o': 'h2o', 'water': 'h2o',
@@ -169,14 +173,17 @@ def problems(group: dict, run_type: dict) -> list[str]:
     return out
 
 
-def pairing_sheet(assignments: dict, sheet_names: dict, order: list) -> pd.DataFrame:
+def pairing_sheet(assignments: dict, sheet_names: dict, order: list,
+                  categories: dict | None = None) -> pd.DataFrame:
     """
     The workbook's 'pairing' sheet. `assignments`: {sample: {'group', 'run_type'}};
     `sheet_names`: {sample: worksheet}; `order`: the metadata sheet's sample
-    order (samples outside it are left out). Grouped samples come first, by
-    group then run type, then unpaired samples with a run type, in sample
-    order.
+    order (samples outside it are left out); `categories`: {sample: (density
+    category, its mean density or None)} (density_categories.sample_categories).
+    Grouped samples come first, by group then run type, then unpaired samples
+    with a run type, in sample order.
     """
+    categories = categories or {}
     rows = []
     sizes: dict = {}
     for s in order:
@@ -190,8 +197,11 @@ def pairing_sheet(assignments: dict, sheet_names: dict, order: list) -> pd.DataF
         g, t = a.get('group', ''), a.get('run_type', '')
         if not g and not t:
             continue
+        cat_name, cat_mean = categories.get(s, ('', None))
         rows.append({'group_id': g, 'run_type': t, 'sample_name': s,
-                     'sheet_name': sheet_names.get(s, ''), 'n_in_group': sizes.get(g, 0)})
+                     'sheet_name': sheet_names.get(s, ''), 'n_in_group': sizes.get(g, 0),
+                     'density_category': cat_name,
+                     'category_mean_density': float('nan') if cat_mean is None else cat_mean})
     rows.sort(key=lambda r: (r['group_id'] == '', r['group_id'],
                              rank.get(r['run_type'], len(rank)), pos[r['sample_name']]))
     return pd.DataFrame(rows, columns=SHEET_COLUMNS)

@@ -103,7 +103,13 @@ still matches on the integer. Samples without a cache are simply absent;
 
 experiment_data.xlsx layout:
     metadata sheet   — one row per sample; sample_name, sheet_name (the sample's
-                       worksheet name), hdf5_key, has_* flags, gate bounds
+                       worksheet name), hdf5_key, has_* flags,
+                       density_category / category_mean_density (from
+                       <superdir>/density_categories.json: the sample's
+                       category and its mean density in g/mL, the media
+                       density imaging was analysed at; the mean is NaN for
+                       Skip, both are blank for a sample in no category),
+                       gate bounds
                        (gate_<attr>_lower/upper, NaN where not gated), per-block
                        n_<block>_ungated / n_<block>_gated cell counts,
                        coulter_column (when --coulter is used), plus any custom
@@ -138,7 +144,8 @@ experiment_data.xlsx layout:
                        some sample got a group or run type: runs of one
                        biological sample in different fluids. Columns
                        group_id, run_type (h2o / d2o / optiprep),
-                       sample_name, sheet_name, n_in_group; unpaired samples
+                       sample_name, sheet_name, n_in_group,
+                       density_category, category_mean_density; unpaired samples
                        are absent, or listed with an empty group_id if they
                        have a run type. See run_pairing.py.
     README sheet     — units, block meaning, and a pandas read recipe.
@@ -176,6 +183,7 @@ from gating.gates import (GATE_KEYS, MASS_GATE_COLUMNS, MASS_GATE_KEYS,
 # byte-identical to what `python concat_vqvae_caches.py <superdir>` produces.
 # It imports no torch and no GUI, so this costs nothing at import time.
 import concat_vqvae_caches as cvc
+import density_categories
 import run_pairing
 import tk_gc
 
@@ -1764,6 +1772,16 @@ def _build_readme_df(timestamp: str, has_vqvae: bool = False) -> pd.DataFrame:
                             'is also present on that sample, which already IS the '
                             'absolute density (computed by the hdf5 pipeline itself, '
                             'no baseline needed).'),
+        ('density_category',
+                            'Metadata sheet: the density category the sample was put '
+                            'in (calculate_baseline_density / the analysis wizard\'s '
+                            'step 2; "Skip (don\'t analyse)" = not imaging-analysed; '
+                            'empty = in none). category_mean_density is that '
+                            'category\'s mean baseline density (g/mL, 4 decimals) — '
+                            'the media density the imaging analysis was run at, so the '
+                            'one pair_cell_density_g_per_mL was computed with (NaN for '
+                            'Skip / no category). Per-sample baseline densities are not '
+                            'stored here.'),
         ('metadata sheet',  'One row per sample; the sheet_name column gives each '
                             'sample\'s worksheet name for programmatic lookup. Any '
                             'custom annotation column added in the GUI is written '
@@ -1895,8 +1913,14 @@ def _write_output(superdir: Path, sample_records: list,
     taken_sheets = {'metadata', 'readme', run_pairing.SHEET_NAME}
     sheet_names = {rec['name']: _safe_sheet_name(rec['name'], taken_sheets)
                    for rec in sample_records}
+    # Density categories (calculate_baseline_density / the wizard's step 2):
+    # the category each sample was imaging-analysed in and that category's
+    # mean density, i.e. the media density its PAIRED absolute densities were
+    # computed with.
+    categories = density_categories.sample_categories(superdir)
     pairing_df = run_pairing.pairing_sheet(
-        run_pairs or {}, sheet_names, [rec['name'] for rec in sample_records])
+        run_pairs or {}, sheet_names, [rec['name'] for rec in sample_records],
+        categories=categories)
 
     meta_rows = []
     for rec in sample_records:
@@ -1912,6 +1936,9 @@ def _write_output(superdir: Path, sample_records: list,
             'has_gate':          rec['gates'] is not None,
             'has_vqvae':         rec['name'] in vqvae_names,
         }
+        cat_name, cat_mean = categories.get(name, ('', None))
+        entry['density_category'] = cat_name
+        entry['category_mean_density'] = float('nan') if cat_mean is None else cat_mean
         for key in GATE_KEYS:
             lo, hi = gates.get(key, (float('nan'), float('nan')))
             entry[f'gate_{key}_lower'] = lo
@@ -2007,8 +2034,9 @@ def _write_output(superdir: Path, sample_records: list,
                   f'Runs of one biological sample in different fluids ({n_groups} group(s)). '
                   'One row per sample with a group or a run type: group_id (G01, ...; '
                   'empty = not paired), run_type (h2o / d2o / optiprep), sample_name '
-                  '(joins the metadata sheet), sheet_name, n_in_group (0 = not paired). '
-                  'Samples not listed were not paired.')],
+                  '(joins the metadata sheet), sheet_name, n_in_group (0 = not paired), '
+                  'density_category and category_mean_density (as in the metadata '
+                  'sheet). Samples not listed were not paired.')],
                 columns=readme_df.columns)], ignore_index=True)
         readme_df.to_excel(xw, sheet_name='README', index=False)
         report(wb_end - 0.05, 'Saving the workbook')

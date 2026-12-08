@@ -322,6 +322,34 @@ class CategoryModel:
                 self._assign[s] = cat_id
 
 
+def sample_categories(superdir) -> dict[str, tuple[str, float | None]]:
+    """
+    {sample: (category name, category mean density in g/mL or None)} from
+    <superdir>/density_categories.json, as saved by CategoryModel.save — {} if
+    there is none or it can't be read. Skip samples get SKIP_NAME and None;
+    samples in no category are absent. The mean is the one saved with the
+    categories (rounded to DENSITY_DECIMALS, the media density the batch window
+    was given).
+    """
+    path = Path(superdir) / CATEGORIES_FILENAME
+    try:
+        entries = json.loads(path.read_text(encoding='utf-8')).get('categories', [])
+    except (OSError, ValueError, AttributeError):
+        return {}
+    out = {}
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict):
+            continue
+        skip = bool(entry.get('skip'))
+        name = SKIP_NAME if skip else str(entry.get('name') or '')
+        mean = entry.get('mean_density_g_per_mL')
+        mean = None if skip or not _finite(mean) else float(mean)
+        for s in entry.get('samples', []):
+            if isinstance(s, str):
+                out[s] = (name, mean)
+    return out
+
+
 def _norm(path) -> str:
     return os.path.normcase(os.path.normpath(str(path)))
 
