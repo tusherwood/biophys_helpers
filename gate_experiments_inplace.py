@@ -77,6 +77,7 @@ Usage:
 import argparse
 import re
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -432,11 +433,14 @@ def _relevant_gates(name: str, ranges: dict, mass_data: dict,
 
 
 def _write_gate_files(superdir: Path, sample_dirs: dict, cutoffs: dict,
-                      timestamp: str):
+                      timestamp: str, step=None):
     """One <sample>/<timestamp>_gating/<sample>_gate.yaml per sample (format in
     gating/gates.py). Written even for a sample with no gates, so it
-    supersedes any older gate file on disk."""
+    supersedes any older gate file on disk. `step(text)`, if given, is
+    called before each file."""
     for sample, gates in cutoffs.items():
+        if step is not None:
+            step(f'Writing gate file: {sample}')
         out_path = write_gate_file(sample_dirs[sample], superdir.name, gates,
                                    timestamp)
         print(f"Written: {out_path}")
@@ -444,11 +448,17 @@ def _write_gate_files(superdir: Path, sample_dirs: dict, cutoffs: dict,
 
 
 def _save_group_histograms(hist_dir: Path, mass_data: dict, volume_data: dict,
-                           groups: list):
+                           groups: list, step=None):
     """One PNG per cutoff group — every attribute with data in that group
     (2x2 for the four mass-table attributes, 2x3 with volume) — with cutoff
-    lines drawn for whichever attributes were actually gated."""
+    lines drawn for whichever attributes were actually gated. `step(text)`,
+    if given, is called before each group.
+
+    Uses Figure() rather than pyplot so it is safe to run off the Tk thread
+    (see _write_output)."""
     for i, (ranges, names) in enumerate(groups, 1):
+        if step is not None:
+            step(f'Saving histogram for group {i} of {len(groups)}')
         specs = [s for s in _ALL_ATTRS
                  if any(_sample_values(n, s, mass_data, volume_data) is not None
                         for n in names)]
@@ -456,8 +466,8 @@ def _save_group_histograms(hist_dir: Path, mass_data: dict, volume_data: dict,
             continue
         n_cols = 2 if len(specs) <= 4 else 3
         n_rows = (len(specs) + n_cols - 1) // n_cols
-        fig, axs = plt.subplots(n_rows, n_cols, figsize=(6 * n_cols, 4 * n_rows),
-                                squeeze=False)
+        fig = Figure(figsize=(6 * n_cols, 4 * n_rows))
+        axs = fig.subplots(n_rows, n_cols, squeeze=False)
         for ax in axs.flat[len(specs):]:
             ax.axis('off')
         for ax, spec in zip(axs.flat, specs):
@@ -507,7 +517,6 @@ def _save_group_histograms(hist_dir: Path, mass_data: dict, volume_data: dict,
         fig.tight_layout()
         out_path = hist_dir / f'group_{i:02d}.png'
         fig.savefig(out_path, dpi=150)
-        plt.close(fig)
         print(f"Written: {out_path}")
 
 
@@ -607,7 +616,8 @@ def _write_stats_csv(stats_path: Path, mass_data: dict, volume_data: dict,
 
 
 def _write_output(superdir: Path, sample_dirs: dict, mass_data: dict,
-                  volume_data: dict, cutoffs: dict, groups: list) -> Path:
+                  volume_data: dict, cutoffs: dict, groups: list,
+                  progress=None) -> Path:
     """
     Writes every sample's gate file plus one summary folder.
 
@@ -616,9 +626,21 @@ def _write_output(superdir: Path, sample_dirs: dict, mass_data: dict,
     (`how` is '' for a clicked gate, AUTO_GATE_NOTE for an auto one), with
     'volume_fl' as just another attribute key. Each sample's gate file only
     gets the attributes it has data for (see _relevant_gates).
+
+    `progress(done, total, text)`, if given, is called before each unit of
+    work (and once at the end with done == total). It touches no Tk, so this
+    can run on a worker thread (MultiAttributeGatingPanel does).
     """
     cutoffs = {name: _relevant_gates(name, ranges, mass_data, volume_data)
                for name, ranges in cutoffs.items()}
+
+    total = len(cutoffs) + len(groups) + 2    # gate files, histograms, log, csv
+    done = [0]
+
+    def step(text):
+        if progress is not None:
+            progress(done[0], total, text)
+        done[0] += 1
 
     timestamp = datetime.now().strftime('%y%m%d.%H%M%S')
     summary_dir = superdir / f'{timestamp}_gating_summary'
@@ -627,12 +649,16 @@ def _write_output(superdir: Path, sample_dirs: dict, mass_data: dict,
     hist_dir.mkdir()
 
     _write_gate_files(superdir, sample_dirs, cutoffs,
-                      datetime.now().strftime('%Y%m%d_%H%M%S'))
-    _save_group_histograms(hist_dir, mass_data, volume_data, groups)
+                      datetime.now().strftime('%Y%m%d_%H%M%S'), step=step)
+    _save_group_histograms(hist_dir, mass_data, volume_data, groups, step=step)
+    step('Writing cutoff log')
     _write_cutoff_log(summary_dir / 'cutoff_log.txt', superdir, mass_data,
                       volume_data, cutoffs, groups)
+    step('Writing cutoff stats')
     _write_stats_csv(summary_dir / 'cutoff_stats.csv', mass_data, volume_data,
                      cutoffs, groups)
+    if progress is not None:
+        progress(total, total, 'Done')
     return summary_dir
 
 
@@ -676,10 +702,13 @@ class MultiAttributeGatingPanel(tk.Frame):
         columns:       ordered list of all sample names
         data:          mapping of sample name -> per-cell pd.DataFrame
                        (must carry every column in _BM_REQUIRED_COLUMNS)
-        on_finish:     callable(cutoffs, groups) -> Path | str | None, called
-                       on Finalize gating; cutoffs maps sample ->
+        on_finish:     callable(cutoffs, groups, progress) -> Path | str | None,
+                       called on Finalize gating; cutoffs maps sample ->
                        {attr_key: (lower, upper)}, groups is an ordered list
                        of ({attr_key: (lower, upper, view, how)}, [sample, ...]).
+                       It runs on a worker thread (so it must not touch Tk)
+                       while a progress bar is shown; progress(done, total,
+                       text) may be called from it to drive that bar.
 
     Auto gates: for AUTO_GATE_KEYS (baseline slope, node deviation),
     selecting samples presets the gate to AUTO_GATE_PERCENTILES of the pooled
@@ -692,6 +721,9 @@ class MultiAttributeGatingPanel(tk.Frame):
         on_done:       optional callable() invoked after the Finalize dialog
                        is dismissed (e.g. root.destroy standalone; a wizard
                        "mark this step complete" callback when embedded).
+        on_busy:       optional callable(bool), called with True when the
+                       Finalize write starts and False when it ends (e.g. to
+                       lock a wizard's navigation meanwhile).
         volume_data:   optional mapping of sample name -> volume array (fL)
         paired_data:   optional mapping of sample name -> pd.DataFrame with
                        mass_pg + volume_fl per matched cell
@@ -699,7 +731,8 @@ class MultiAttributeGatingPanel(tk.Frame):
 
     def __init__(self, parent: tk.Widget, columns: list, data: dict,
                 on_finish, context_label: str = '', on_done=None,
-                volume_data: dict | None = None, paired_data: dict | None = None):
+                volume_data: dict | None = None, paired_data: dict | None = None,
+                on_busy=None):
         super().__init__(parent)
         self._columns = columns
         self._data = data
@@ -707,6 +740,8 @@ class MultiAttributeGatingPanel(tk.Frame):
         self._paired_data = paired_data or {}
         self._on_finish = on_finish
         self._on_done = on_done
+        self._on_busy = on_busy
+        self._writing = False
         self._cutoffs: dict = {}
         self._groups: list = []
         self._remaining: list = list(columns)
@@ -752,6 +787,15 @@ class MultiAttributeGatingPanel(tk.Frame):
                                    command=self._finish)
         self._done_btn.pack(side=tk.LEFT, padx=(8, 0))
         style_finalize_button(self._done_btn, False)
+
+        # Shown only while Finalize gating is writing its output.
+        self._progress_frame = tk.Frame(left)
+        self._progress_var = tk.StringVar()
+        tk.Label(self._progress_frame, textvariable=self._progress_var,
+                 anchor='w', justify='left', wraplength=240,
+                 font=('TkDefaultFont', 8)).pack(fill=tk.X)
+        self._progress = ttk.Progressbar(self._progress_frame, mode='determinate')
+        self._progress.pack(fill=tk.X, pady=(2, 0))
 
         # --- right: attribute grid (2x2, or 2x3 with volume) ---
         n_cols = 2 if len(self._specs) <= 4 else 3
@@ -877,11 +921,71 @@ class MultiAttributeGatingPanel(tk.Frame):
         self._refresh_list()
 
     def _finish(self):
-        result = self._on_finish(self._cutoffs, self._groups)
-        msg = f"Output written to:\n{result}" if result else "Done."
-        messagebox.showinfo("Done", msg, parent=self.winfo_toplevel())
-        if self._on_done is not None:
-            self._on_done()
+        """Write the output on a worker thread, polling it from the Tk loop
+        to drive a progress bar so the window stays responsive."""
+        if self._writing:
+            return
+        self._writing = True
+        state = {'done': 0, 'total': 1, 'text': 'Starting…',
+                 'result': None, 'error': None, 'finished': False}
+
+        def progress(done, total, text):
+            # Worker thread: plain assignments only, no Tk calls.
+            state['done'], state['total'], state['text'] = done, total, text
+
+        def work():
+            try:
+                state['result'] = self._on_finish(self._cutoffs, self._groups,
+                                                  progress)
+            except Exception as exc:    # reported on the Tk thread
+                state['error'] = exc
+            finally:
+                state['finished'] = True
+
+        controls = [self._done_btn, self._back_btn, self._apply_btn, self._listbox]
+        saved = {w: str(w['state']) for w in controls}
+        for w in controls:
+            w.config(state=tk.DISABLED)
+        self._progress.config(value=0, maximum=1)
+        self._progress_var.set('Finalizing gating…')
+        self._progress_frame.pack(fill=tk.X, pady=(0, 8))
+        self.configure(cursor='watch')
+        if self._on_busy is not None:
+            self._on_busy(True)
+        threading.Thread(target=work, daemon=True).start()
+
+        def poll():
+            if not self.winfo_exists():
+                return
+            self._progress.config(maximum=max(state['total'], 1),
+                                  value=state['done'])
+            self._progress_var.set(f"{state['text']}  "
+                                   f"({state['done']}/{state['total']})")
+            if not state['finished']:
+                self.after(100, poll)
+                return
+
+            self._writing = False
+            self._progress_frame.pack_forget()
+            self.configure(cursor='')
+            for w, s in saved.items():
+                w.config(state=s)
+            if self._on_busy is not None:
+                self._on_busy(False)
+            top = self.winfo_toplevel()
+            if state['error'] is not None:
+                messagebox.showerror(
+                    "Finalize gating failed",
+                    f"{type(state['error']).__name__}: {state['error']}",
+                    parent=top)
+                return
+            result = state['result']
+            msg = f"Output written to:\n{result}" if result else "Done."
+            messagebox.showinfo("Done", msg, parent=top)
+            if self._on_done is not None:
+                self._on_done()
+
+        self.after(100, poll)
 
     # -- selection lifecycle ------------------------------------------------
 
@@ -1283,9 +1387,9 @@ def main():
     sample_dirs = {name: superdir / name for name in columns}
     print(f"Found {len(columns)} sample(s): {', '.join(columns)}")
 
-    def on_finish(cutoffs, groups):
+    def on_finish(cutoffs, groups, progress=None):
         return _write_output(superdir, sample_dirs, mass_data, volume_data,
-                             cutoffs, groups)
+                             cutoffs, groups, progress=progress)
 
     root = tk.Tk()
     panel = MultiAttributeGatingPanel(root, columns, mass_data, on_finish,
@@ -1305,7 +1409,8 @@ def main():
 def build_embedded_page(parent: tk.Widget, *,
                         initial_superdir: str | None = None,
                         superdir_var: tk.StringVar | None = None,
-                        on_finalized=None, on_discover=None) -> ttk.Frame:
+                        on_finalized=None, on_discover=None,
+                        on_busy=None) -> ttk.Frame:
     """
     Build this tool's gating UI as a Frame suitable for embedding in a larger
     application, e.g. a wizard page: the four mass-table histograms plus an
@@ -1332,7 +1437,9 @@ def build_embedded_page(parent: tk.Widget, *,
     start of every discovery run — whether from the button or automatic —
     before this page's own state is reset — e.g. the same wizard uses this
     to re-disable Next, since a fresh discovery means whatever was
-    previously finalized here no longer applies.
+    previously finalized here no longer applies. `on_busy(bool)`, if given,
+    is passed to the panel: True while Finalize gating writes its output
+    (with a progress bar shown), False once it finishes.
     """
     page = ttk.Frame(parent)
 
@@ -1362,6 +1469,9 @@ def build_embedded_page(parent: tk.Widget, *,
     panel_container.pack(fill=tk.BOTH, expand=True, padx=8, pady=(4, 8))
 
     def _discover():
+        if any(getattr(c, '_writing', False) for c in panel_container.winfo_children()):
+            status_var.set('Finalize gating is still writing; discover again once it finishes.')
+            return
         if on_discover is not None:
             on_discover()
         for child in panel_container.winfo_children():
@@ -1385,16 +1495,24 @@ def build_embedded_page(parent: tk.Widget, *,
 
         sample_dirs = {name: superdir / name for name in columns}
 
-        def on_finish(cutoffs, groups):
-            out = _write_output(superdir, sample_dirs, mass_data, volume_data,
-                                cutoffs, groups)
-            status_var.set(f'Gate files written; summary in: {out}')
-            return out
+        written = {}
+
+        def on_finish(cutoffs, groups, progress=None):
+            # Runs on the panel's worker thread: no Tk calls here.
+            written['out'] = _write_output(superdir, sample_dirs, mass_data,
+                                           volume_data, cutoffs, groups,
+                                           progress=progress)
+            return written['out']
+
+        def on_done():
+            status_var.set(f"Gate files written; summary in: {written.get('out')}")
+            if on_finalized is not None:
+                on_finalized()
 
         gating_panel = MultiAttributeGatingPanel(
             panel_container, columns, mass_data, on_finish,
-            context_label=superdir.name, on_done=on_finalized,
-            volume_data=volume_data, paired_data=paired_data)
+            context_label=superdir.name, on_done=on_done,
+            volume_data=volume_data, paired_data=paired_data, on_busy=on_busy)
         gating_panel.pack(fill=tk.BOTH, expand=True)
 
     ttk.Button(top, text='Discover Buoyant Mass + Volume data',

@@ -1329,7 +1329,10 @@ def main():
         page = gate_experiments_inplace.build_embedded_page(
             parent, superdir_var=experiment_superdir,
             on_finalized=_gating_finalized,
-            on_discover=lambda: wiz.mark_incomplete(3))
+            on_discover=lambda: wiz.mark_incomplete(3),
+            on_busy=lambda busy: wiz.set_busy(
+                'Finalizing gating — the wizard unlocks when the write finishes.'
+                if busy else None))
         pages['gating'] = page
         return page
 
