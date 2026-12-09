@@ -125,6 +125,7 @@ import argparse
 import os
 import re
 import shutil
+import subprocess
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -209,8 +210,40 @@ def open_path(path) -> str | None:
         if os.name == 'nt':
             os.startfile(str(path))   # noqa: S606 — a local path the user chose
         else:
-            import subprocess
             subprocess.Popen(['xdg-open', str(path)])
+    except OSError as exc:
+        return str(exc)
+    return None
+
+
+# The VS Code workspace the summary page opens for plotting with Claude Code
+# (it holds new_analysis_dir.BIOPHYS_CODE_DIR).
+SCRATCH_WORKSPACE = new_analysis_dir.BIOPHYS_CODE_DIR.parent / 'biophys.code-workspace'
+
+
+def _vscode_cli() -> str | None:
+    """The `code` launcher: on PATH, else the default per-user Windows install."""
+    found = shutil.which('code')
+    if found:
+        return found
+    if os.name == 'nt':
+        default = (Path(os.environ.get('LOCALAPPDATA', ''))
+                   / 'Programs' / 'Microsoft VS Code' / 'bin' / 'code.cmd')
+        if default.is_file():
+            return str(default)
+    return None
+
+
+def open_in_vscode(path) -> str | None:
+    """Open a folder or .code-workspace in VS Code; an error message or None."""
+    if not Path(path).exists():
+        return f'Not found: {path}'
+    cli = _vscode_cli()
+    if cli is None:
+        return 'VS Code\'s "code" command was not found (install it, or add it to PATH).'
+    try:
+        subprocess.Popen([cli, str(path)],
+                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     except OSError as exc:
         return str(exc)
     return None
@@ -909,6 +942,11 @@ class SummaryPage(ttk.Frame):
         self._prompt_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
         self._copy_btn = ttk.Button(prompt_row, text='Copy', command=self.copy_prompt)
         self._copy_btn.pack(side=tk.LEFT, padx=(6, 0))
+        self._vscode_btn = ttk.Button(prompt_row, text='Copy + open VS Code',
+                                      command=self.copy_and_open_vscode)
+        self._vscode_btn.pack(side=tk.LEFT, padx=(6, 0))
+        Tooltip(self._vscode_btn, f'Copy the prompt, then open {SCRATCH_WORKSPACE} '
+                                  'in VS Code to paste it into Claude Code.')
 
         ttk.Label(self, text='Final status', font=('TkDefaultFont', 11, 'bold')).pack(
             anchor='w', padx=8, pady=(14, 2))
@@ -1004,15 +1042,30 @@ class SummaryPage(ttk.Frame):
         self._prompt_entry.insert(0, text or '(compile the experiment first)')
         self._prompt_entry.configure(state='readonly')
         self._copy_btn.state(['!disabled'] if text else ['disabled'])
+        self._vscode_btn.state(['!disabled'] if text else ['disabled'])
+
+    def _flash(self, button: ttk.Button, text: str, restore: str):
+        button.configure(text=text)
+        self.after(1500, lambda: button.winfo_exists() and button.configure(text=restore))
 
     def copy_prompt(self):
         if not self._prompt:
             return
         self.clipboard_clear()
         self.clipboard_append(self._prompt)
-        self._copy_btn.configure(text='Copied ✓')
-        self.after(1500, lambda: self._copy_btn.winfo_exists()
-                   and self._copy_btn.configure(text='Copy'))
+        self._flash(self._copy_btn, 'Copied ✓', 'Copy')
+
+    def copy_and_open_vscode(self):
+        if not self._prompt:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(self._prompt)
+        error = open_in_vscode(SCRATCH_WORKSPACE)
+        if error:
+            messagebox.showerror('Open VS Code',
+                                 f'{error}\n\nThe prompt is on your clipboard.', parent=self)
+            return
+        self._flash(self._vscode_btn, 'Copied ✓ — opening VS Code…', 'Copy + open VS Code')
 
 
 def _file_text(path: Path) -> str:
