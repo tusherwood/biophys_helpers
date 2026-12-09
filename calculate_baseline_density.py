@@ -599,6 +599,12 @@ class BaselineDensityGUI(ttk.Frame):
         loaded = load_latest_output(Path(text))
         self._loaded_dir = key
         if loaded is None:
+            # No saved result for this experiment: drop the previous
+            # experiment's table and point the category model at this one.
+            self._populate_table([], {}, self._per_sample.get())
+            self._message.configure(
+                text='No saved baseline density for this directory — Run to calculate it.',
+                foreground='#555')
             return
         rows, cal, csv_path = loaded
         per_sample = any(r[5] != 'user' for r in rows)
