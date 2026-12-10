@@ -990,6 +990,7 @@ class SummaryPage(ttk.Frame):
         self._status_ref = status_ref    # callable() -> status dict
         self._qc_rows_ref = qc_rows_ref  # callable() -> [QCRow] | None
         self._prompt = ''
+        self._vit_progress = ''          # set while a vision transformer cache is written
 
         ttk.Label(self, text='Outputs', font=('TkDefaultFont', 11, 'bold')).pack(
             anchor='w', padx=8, pady=(8, 2))
@@ -1027,16 +1028,83 @@ class SummaryPage(ttk.Frame):
     def _row(self, r: int, label: str, text: str, path: Path | None, *, ok: bool = True):
         ttk.Label(self._outputs, text=label, foreground='#555').grid(
             row=r, column=0, sticky='w', padx=(0, 12), pady=1)
-        ttk.Label(self._outputs, text=text, foreground='#111' if ok else '#a00').grid(
-            row=r, column=1, sticky='w', padx=(0, 12))
+        value = ttk.Label(self._outputs, text=text, foreground='#111' if ok else '#a00')
+        value.grid(row=r, column=1, sticky='w', padx=(0, 12))
         if path is not None and path.exists():
             ttk.Button(self._outputs, text='Open', command=lambda p=path: self._open(p)).grid(
                 row=r, column=2, sticky='w', pady=1)
+        return value
 
     def _open(self, path: Path):
         error = open_path(path)
         if error:
             messagebox.showerror('Open', error, parent=self)
+
+    def _add_vit(self, superdir: Path, force: bool = False):
+        """Add the vision transformer cache to the newest compile in the
+        background (add_vit_cache.add), showing its progress in the row."""
+        import queue
+        import threading
+        import add_vit_cache
+        import tk_gc
+
+        if self._vit_progress:
+            return
+        if not force:
+            status = es.scan(superdir).get('compile')
+            if status is not None and status.state == es.STALE:
+                if not messagebox.askyesno(
+                        'Vision transformer cache',
+                        f'The compile is stale ({status.detail}).\n\nThe cache would not '
+                        f'match its workbook. Write it anyway?', parent=self):
+                    return
+                force = True
+        msgs: queue.Queue = queue.Queue()
+
+        def work():
+            try:
+                add_vit_cache.add(superdir, force=force,
+                                  progress=lambda f, text: msgs.put(('progress', f, text)))
+                msgs.put(('done',))
+            except add_vit_cache.CannotAdd as exc:
+                msgs.put(('error', str(exc)))
+            except Exception as exc:     # shown in a dialog, not just a traceback
+                import traceback
+                traceback.print_exc()
+                msgs.put(('error', f'{type(exc).__name__}: {exc}'))
+
+        def poll():
+            end = None
+            while True:
+                try:
+                    m = msgs.get_nowait()
+                except queue.Empty:
+                    break
+                if m[0] == 'progress':
+                    self._vit_progress = f'{m[2]} ({m[1]:.0%})'
+                else:
+                    end = m
+            if end is None:
+                tk_gc.tick()
+                if self.winfo_exists():
+                    label = getattr(self, '_vit_label', None)
+                    if label is not None and label.winfo_exists():
+                        label.configure(text=self._vit_progress)
+                    self.after(500, poll)
+                return
+            tk_gc.resume()
+            self._vit_progress = ''
+            if not self.winfo_exists():
+                return
+            self.refresh()
+            if end[0] == 'error':
+                messagebox.showerror('Vision transformer cache', end[1], parent=self)
+
+        self._vit_progress = 'starting…'
+        self.refresh()
+        tk_gc.pause()
+        threading.Thread(target=work, daemon=True).start()
+        self.after(500, poll)
 
     def refresh(self):
         for child in self._outputs.winfo_children():
@@ -1068,9 +1136,20 @@ class SummaryPage(ttk.Frame):
             self._row(r, 'VQ-VAE crop cache', _crop_cache_text(compiled), None)
             r += 1
             vit = compiled / vit_cache.BUNDLE_DIRNAME
-            self._row(r, 'Vision transformer cache',
-                      f'{vit.name}/  ({vit_cache.summary_text(vit)})' if vit.is_dir()
-                      else 'not written', vit if vit.is_dir() else None)
+            if vit.is_dir():
+                self._row(r, 'Vision transformer cache',
+                          f'{vit.name}/  ({vit_cache.summary_text(vit)})', vit)
+            else:
+                self._vit_label = self._row(r, 'Vision transformer cache',
+                                           self._vit_progress or 'not written', None)
+                btn = ttk.Button(self._outputs, text='Add to this compile…',
+                                 command=lambda d=sd: self._add_vit(d))
+                btn.grid(row=r, column=2, sticky='w', pady=1)
+                if self._vit_progress:
+                    btn.state(['disabled'])
+                Tooltip(btn, 'Write vit_cache/ (the smr_vision bundle) into this compile '
+                             'from its own gates and annotations, without recompiling. '
+                             'Stain samples need add_vit_cache.py --stain.')
             r += 1
         self._row(r, 'Analysis folder', str(data_root) + ('' if data_root.is_dir()
                                                            else '  (not created)'),
