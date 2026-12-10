@@ -153,6 +153,18 @@ class CategoryModel:
         # doesn't rewrite density_categories.json; only edits do.
         self._changed(save=False)
 
+    def clear(self):
+        """
+        Forget the current experiment (none loaded). Nothing is written; the
+        next set_samples treats its directory as new and loads its saved
+        categories.
+        """
+        self.superdir = None
+        self.samples = {}
+        self.categories = [c for c in self.categories if c.skip]
+        self._assign = {}
+        self._changed(save=False)
+
     # -- queries --------------------------------------------------------------
 
     def category(self, cat_id: str) -> Category | None:

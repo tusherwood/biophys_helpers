@@ -591,21 +591,21 @@ class BaselineDensityGUI(ttk.Frame):
         text = self._superdir.get().strip()
         if not text or not Path(text).is_dir():
             self._auto_calibration(None)
+            if self._loaded_dir is not None:
+                self._clear_experiment('')
             return
         self._auto_calibration(Path(text))
         key = density_categories._norm(text)
         if key == self._loaded_dir:
             return
         loaded = load_latest_output(Path(text))
-        self._loaded_dir = key
         if loaded is None:
-            # No saved result for this experiment: drop the previous
-            # experiment's table and point the category model at this one.
-            self._populate_table([], {}, self._per_sample.get())
-            self._message.configure(
-                text='No saved baseline density for this directory — Run to calculate it.',
-                foreground='#555')
+            # No saved result for this experiment: drop the previous one's.
+            self._clear_experiment(
+                'No saved baseline density for this directory — Run to calculate it.')
+            self._loaded_dir = key
             return
+        self._loaded_dir = key
         rows, cal, csv_path = loaded
         per_sample = any(r[5] != 'user' for r in rows)
         self._per_sample.set(per_sample)
@@ -649,6 +649,20 @@ class BaselineDensityGUI(ttk.Frame):
     def _show_rfreq_column(self, show: bool):
         self._tree.configure(displaycolumns=[c for c in self._COLUMNS
                                              if show or c != 'rfreq'])
+
+    def _clear_experiment(self, message: str):
+        """Empty the table and the category model (no experiment loaded), so
+        nothing from the previous experiment carries over. Unlike
+        _populate_table([]), the model isn't tied to the new directory, so the
+        next Run for it still loads its saved categories."""
+        self._tree.delete(*self._tree.get_children())
+        self._checked.clear()
+        self._densities.clear()
+        self._names.clear()
+        self._loaded_dir = None
+        self._model.clear()
+        self._update_average()
+        self._message.configure(text=message, foreground='#555')
 
     def _populate_table(self, rows: list, cal: dict, per_sample: bool):
         self._tree.delete(*self._tree.get_children())
