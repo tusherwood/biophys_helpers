@@ -82,7 +82,7 @@ Optional Coulter association (--coulter <csv>):
 Output:
     <superdir>/YYYYMMDD.HHMMSS_compiled/
         experiment_data.xlsx — shareable workbook (one sheet per sample)
-        vit_cache/           — the vision transformer cache (default on; --no-vit):
+        <experiment>_vit_cache/ — the vision transformer cache (default on; --no-vit):
                                every sample's gated cells merged into one
                                smr_vision input (CELLGROUPED hdf5 + metadata
                                parquet + samples.tsv, and fl_strips.h5 for stain
@@ -226,7 +226,7 @@ def parse_cli_args() -> tuple[Path, Path | None, bool, bool]:
                              'default: no). The merge streams every sample\'s '
                              'stage-2 cache, so the output can be many gigabytes.')
     parser.add_argument('--vit', action=argparse.BooleanOptionalAction, default=True,
-                        help='Write the vision transformer cache (vit_cache/: a '
+                        help='Write the vision transformer cache (<experiment>_vit_cache/: a '
                              'merged CELLGROUPED hdf5 + parquet + samples.tsv for '
                              'smr_vision; default: yes).')
     args = parser.parse_args()
@@ -1737,7 +1737,7 @@ def _build_paired_block(pairing_df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _build_readme_df(timestamp: str, has_vqvae: bool = False,
-                     has_vit: bool = False) -> pd.DataFrame:
+                     has_vit: bool = False, superdir_name: str = '') -> pd.DataFrame:
     """Two-column (Field, Value) sheet documenting units and the read recipe."""
     rows = [
         ('Compiled',        timestamp),
@@ -1845,7 +1845,8 @@ def _build_readme_df(timestamp: str, has_vqvae: bool = False,
     if has_vit:
         rows += [
             ('Vision transformer cache',
-                            f'{vit_cache.BUNDLE_DIRNAME}/ beside this workbook: the '
+                            f'{vit_cache.bundle_dirname(superdir_name)}/ beside this '
+                            'workbook: the '
                             'samples\' CELLGROUPED hdf5 + metadata parquet merged into '
                             'one smr_vision input, with samples.tsv (smr_vision\'s sample '
                             'sheet, from these annotations) and, when some sample is a '
@@ -2092,7 +2093,7 @@ def _write_output(superdir: Path, sample_records: list,
                 startcol += len(blk.columns) + 1   # +1 blank spacer column
 
         readme_df = _build_readme_df(timestamp, vqvae_plan is not None,
-                                     vit_plan is not None)
+                                     vit_plan is not None, superdir.name)
         sources = {c: s for c, s in (column_sources or {}).items() if c in custom_cols}
         if sources:
             readme_df = pd.concat([readme_df, pd.DataFrame(
@@ -2139,7 +2140,7 @@ def _write_output(superdir: Path, sample_records: list,
     if has_vit:
         start = vq_end if has_cache else wb_end
         print(f"\nWriting the vision transformer cache ({vit_plan.n_frames:,} frames) "
-              f"-> {out_dir.name}/{vit_cache.BUNDLE_DIRNAME}/")
+              f"-> {out_dir.name}/{vit_cache.bundle_dirname(superdir.name)}/")
         bundle = vit_cache.write(
             vit_plan, out_dir, sample_records, log=print,
             progress=lambda f, text: report(start + (0.99 - start) * f, text))

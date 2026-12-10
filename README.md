@@ -108,7 +108,7 @@ iFXM images ──> SMRFXMAnalysis batch run  ─────────┼─�
                                                    │
                                                    ▼
                      compile_experiment.py ──> *_compiled/{experiment_data.xlsx,
-                     (annotate samples;                   vit_cache/ (smr_vision bundle),
+                     (annotate samples;                   <exp>_vit_cache/ (smr_vision),
                       auto-detect from names)             concat_vqvae_cache.pt + .parquet}
                                                            │
                                                    ┌───────┴────────┐
@@ -130,7 +130,7 @@ VQ-VAE crop caches across experiments: concat_vqvae_caches.py ──> *_vqvae_co
 
 Vision transformer cache (smr_vision bundle, vit_cache.py) for an experiment compiled
 before it existed, without the wizard: add_vit_cache.py <experiment> [...] [--dry-run]
-[--stain SAMPLE=STAIN] [--force] ──> <newest *_compiled>/vit_cache/
+[--stain SAMPLE=STAIN] [--force] ──> <newest *_compiled>/<experiment>_vit_cache/
   (also the wizard Summary page's "Add to this compile…" button)
 
 Housekeeping: prune_timestamped_subdirs.py

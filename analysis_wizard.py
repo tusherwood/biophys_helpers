@@ -759,7 +759,7 @@ class OverviewPage(ttk.Frame):
             vit_chk = ttk.Checkbutton(caches, text='Vision transformer (smr_vision)',
                                       variable=vit_var)
             vit_chk.pack(side=tk.LEFT, padx=6, pady=4)
-            Tooltip(vit_chk, 'vit_cache/ in the compiled folder: every sample\'s gated '
+            Tooltip(vit_chk, '<experiment>_vit_cache/ in the compiled folder: every sample\'s gated '
                              'cells merged into one CELLGROUPED hdf5 + parquet, with '
                              'samples.tsv, ready to copy to the cluster for smr_vision.')
             vq_chk = ttk.Checkbutton(caches, text='VQ-VAE crops', variable=vqvae_var)
@@ -1135,8 +1135,8 @@ class SummaryPage(ttk.Frame):
             r += 1
             self._row(r, 'VQ-VAE crop cache', _crop_cache_text(compiled), None)
             r += 1
-            vit = compiled / vit_cache.BUNDLE_DIRNAME
-            if vit.is_dir():
+            vit = vit_cache.find_bundle(compiled)
+            if vit is not None:
                 self._row(r, 'Vision transformer cache',
                           f'{vit.name}/  ({vit_cache.summary_text(vit)})', vit)
             else:
@@ -1147,7 +1147,7 @@ class SummaryPage(ttk.Frame):
                 btn.grid(row=r, column=2, sticky='w', pady=1)
                 if self._vit_progress:
                     btn.state(['disabled'])
-                Tooltip(btn, 'Write vit_cache/ (the smr_vision bundle) into this compile '
+                Tooltip(btn, 'Write <experiment>_vit_cache/ (the smr_vision bundle) into this compile '
                              'from its own gates and annotations, without recompiling. '
                              'Stain samples need add_vit_cache.py --stain.')
             r += 1

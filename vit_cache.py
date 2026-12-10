@@ -10,7 +10,8 @@ experiment, so the whole experiment can be copied to the cluster and run with
 
 Bundle (inside a *_compiled dir, see compile_experiment.py):
 
-    vit_cache/
+    <experiment>_vit_cache/                    (named for the experiment, so several can
+                                                sit side by side on the cluster)
         <experiment>_CELLGROUPED.hdf5             every kept frame of every sample
         <experiment>_CELLGROUPED_metadata.parquet  the matching per-frame table
         samples.tsv                                smr_vision's sample sheet, pre-filled
@@ -90,7 +91,7 @@ import pyarrow.parquet as pq
 from gating.gates import (MASS_GATE_KEYS, VOLUME_GATE_KEY, baseline_norm,
                           mass_gate_mask, range_mask)
 
-BUNDLE_DIRNAME = 'vit_cache'
+BUNDLE_SUFFIX = '_vit_cache'
 SHEET_NAME = 'samples.tsv'
 STRIPS_NAME = 'fl_strips.h5'
 FL_STAIN_COL = 'fl_stain'
@@ -121,6 +122,17 @@ CELL_TABLES = ('analysis/mass/cells', 'analysis/volume/cells', 'analysis/density
 PEAKS = 'analysis/mass/peaks'
 DENSITY_EXTERNAL = ('cell_density_g_per_mL', 'buoyant_density_g_per_mL',
                     'media_density_g_per_mL')
+
+
+def bundle_dirname(experiment: str) -> str:
+    """The bundle's folder name: <experiment>_vit_cache."""
+    return f'{experiment}{BUNDLE_SUFFIX}'
+
+
+def find_bundle(compiled: Path) -> Path | None:
+    """The bundle inside a *_compiled dir (named for its experiment), or None."""
+    p = Path(compiled) / bundle_dirname(Path(compiled).parent.name)
+    return p if p.is_dir() else None
 
 
 # ---------------------------------------------------------------------------
@@ -653,7 +665,7 @@ def _write_strips(plan_: VitPlan, out: Path, frames_by_sample: dict, log, progre
 
 def write(plan_: VitPlan, out_parent: Path, records: list, log=print,
           progress=None, compression=None) -> Path:
-    """Write the bundle into out_parent/vit_cache/ (via a temporary dir, renamed
+    """Write the bundle into out_parent/<experiment>_vit_cache/ (via a temporary dir, renamed
     when complete). Returns the bundle dir. `records` supplies each sample's
     ungated mass CSV (for analysis/external/cells)."""
     def report(f, text):
@@ -661,8 +673,8 @@ def write(plan_: VitPlan, out_parent: Path, records: list, log=print,
             progress(min(max(f, 0.0), 1.0), text)
 
     mass_by_name = {r['name']: r.get('mass_df_ungated') for r in records}
-    final = out_parent / BUNDLE_DIRNAME
-    tmp = out_parent / (BUNDLE_DIRNAME + '.partial')
+    final = out_parent / bundle_dirname(plan_.experiment)
+    tmp = out_parent / (final.name + '.partial')
     if tmp.exists():
         shutil.rmtree(tmp)
     tmp.mkdir(parents=True)

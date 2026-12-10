@@ -18,7 +18,8 @@ It reuses what that compile used:
 So the bundle holds the cells the workbook holds, it refuses when the compile
 is stale (gate files, imaging results, annotations or categories changed
 after it; experiment_status's check) unless --force. It also refuses when the
-compile already has a vit_cache/, unless --force (which replaces it).
+compile already has its <experiment>_vit_cache/, unless --force (which
+replaces it).
 
 Stain samples (the FL channel held a cell stain instead of dextran) need an
 fl_stain annotation; an older compile has none, so name them with --stain
@@ -34,7 +35,7 @@ Usage:
     --dry-run   plan only: per sample, the frames kept (or why it is left
                 out), the stain samples and the size; nothing is written
     --stain     SAMPLE=STAIN, marks a stain sample (repeatable)
-    --force     write even if the compile is stale, replacing any vit_cache/
+    --force     write even if the compile is stale, replacing any existing cache
 
 The analysis wizard's Summary page offers the same as a button (add()).
 """
@@ -90,14 +91,14 @@ def parse_stains(items) -> dict:
 
 def add(superdir, *, stains: dict | None = None, force: bool = False,
         dry_run: bool = False, log=print, progress=None) -> Path | None:
-    """Write <newest *_compiled>/vit_cache/ for `superdir` (see the module
+    """Write <newest *_compiled>/<experiment>_vit_cache/ for `superdir` (see the module
     docstring). Returns the bundle dir, or None for a dry run. Raises
     CannotAdd when refused."""
     superdir = Path(superdir)
     compiled = es.latest_compiled(superdir)
     if compiled is None:
         raise CannotAdd('not compiled yet: compile it in the analysis wizard first')
-    target = compiled / vit_cache.BUNDLE_DIRNAME
+    target = compiled / vit_cache.bundle_dirname(superdir.name)
     if target.exists() and not force and not dry_run:
         raise CannotAdd(f'{compiled.name} already has {target.name}/ (--force replaces it)')
     status = es.scan(superdir).get('compile')

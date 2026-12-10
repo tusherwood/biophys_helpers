@@ -62,16 +62,16 @@ TARGETS = (
 # GBs, so they are left out of the copy unless their checkbox (off by default)
 # is ticked.
 VQVAE_CACHE_FILES = ("concat_vqvae_cache.pt", "concat_vqvae_cache_metadata.parquet")
-VIT_CACHE_DIR = "vit_cache"     # vit_cache.BUNDLE_DIRNAME
+VIT_CACHE_SUFFIX = "_vit_cache"     # vit_cache.BUNDLE_SUFFIX: <experiment>_vit_cache/
 
 
 def vqvae_cache_files(compiled_dir):
     """The ML-cache files inside compiled_dir: the VQ-VAE pair and everything in
     the vision transformer cache folder."""
     files = [compiled_dir / n for n in VQVAE_CACHE_FILES if (compiled_dir / n).is_file()]
-    vit = compiled_dir / VIT_CACHE_DIR
-    if vit.is_dir():
-        files += sorted(p for p in vit.rglob("*") if p.is_file())
+    for vit in compiled_dir.glob(f"*{VIT_CACHE_SUFFIX}"):
+        if vit.is_dir():
+            files += sorted(p for p in vit.rglob("*") if p.is_file())
     return files
 
 
