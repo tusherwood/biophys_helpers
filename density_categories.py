@@ -567,6 +567,7 @@ class BatchWindowLauncher:
 
     def __init__(self):
         self._proc: subprocess.Popen | None = None
+        self.superdir: str | None = None   # the experiment the window was opened on
         self.log_path = Path(tempfile.gettempdir()) / 'analysis_wizard_batch_window.log'
 
     def is_running(self) -> bool:
@@ -574,6 +575,21 @@ class BatchWindowLauncher:
 
     def exit_code(self) -> int | None:
         return None if self._proc is None else self._proc.poll()
+
+    def is_running_for(self, superdir) -> bool:
+        """Running, and opened on `superdir`."""
+        return (self.is_running() and self.superdir is not None
+                and same_path(self.superdir, superdir))
+
+    def stop(self):
+        """Close the window this launcher started, if it is still running."""
+        if not self.is_running():
+            return
+        self._proc.terminate()
+        try:
+            self._proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            self._proc.kill()
 
     def launch(self, superdir: str) -> str | None:
         """Start the window on `superdir`; returns an error message or None."""
@@ -599,6 +615,7 @@ class BatchWindowLauncher:
             log.close()   # the child holds its own handle
         except OSError as exc:
             return f'Could not start the batch window: {exc}'
+        self.superdir = str(superdir)
         return None
 
     def log_tail(self, n: int = 25) -> str:

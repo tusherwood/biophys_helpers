@@ -1238,7 +1238,7 @@ def main():
     batch_window = density_categories.BatchWindowLauncher()
     records_cache = sample_qc.RecordsCache()
     pages: dict = {}           # page objects step builders hand back for later calls
-    auto_opened = [False]      # the batch window opens by itself only once
+    auto_opened = [False]      # the batch window opens by itself once per experiment
     wiz_holder: list = []
     logged: dict = {}          # what the analysis log already recorded this session
 
@@ -1359,17 +1359,25 @@ def main():
     # -- step 3: imaging by category ---------------------------------------
 
     def open_batch_window():
-        target = categories.superdir or _superdir_path()
+        target = categories.superdir if _same_dir_as_categories() else _superdir_path()
         if target is None:
             messagebox.showinfo('Batch analysis', 'Choose an experiment directory first.',
                                 parent=root)
             return
-        if batch_window.is_running():
+        if batch_window.is_running_for(target):
             messagebox.showinfo(
                 'Batch analysis',
                 'The SMRFXMAnalysis batch window is already open (it may be behind this '
                 'window).', parent=root)
             return
+        if batch_window.is_running():
+            if not messagebox.askyesno(
+                    'Batch analysis',
+                    f'The SMRFXMAnalysis batch window is open on another experiment:\n'
+                    f'{batch_window.superdir}\n\nClose it and open one for\n{target}?',
+                    parent=root):
+                return
+            batch_window.stop()
         error = batch_window.launch(str(target))
         if error:
             messagebox.showerror('Batch analysis', error, parent=root)
@@ -1404,14 +1412,18 @@ def main():
 
     def _on_show_review():
         pages['review'].refresh_status()   # categories may have changed in step 2
-        if not auto_opened[0] and categories.analysis_categories():
+        if (not auto_opened[0] and _same_dir_as_categories()
+                and categories.analysis_categories()):
             auto_opened[0] = True
             open_batch_window()
 
     def _review_ready():
-        return 'review' in pages and pages['review'].all_analysed()
+        return (_same_dir_as_categories() and 'review' in pages
+                and pages['review'].all_analysed())
 
     def _review_hint():
+        if not _same_dir_as_categories():
+            return _baseline_hint() or "Load this experiment's categories in step 2 to continue."
         return pages['review'].remaining_hint() if 'review' in pages else ''
 
     # -- step 4: gating -----------------------------------------------------
@@ -1632,6 +1644,7 @@ def main():
         """A different experiment than before: drop per-experiment state that
         pages built for the previous one still hold."""
         wiz.mark_incomplete(COMPILE_STEP)    # another experiment: compile it first
+        auto_opened[0] = False               # its own batch window
         if 'compile' in pages:
             pages['compile'].set_superdir(str(sd))
 
