@@ -29,8 +29,10 @@ Workflow:
        retained %. "Apply cutoffs" commits the group (confirming first if zero
        attributes are gated) and returns the panel to an idle preview.
        Baseline slope and average node deviation start with an auto gate at
-       the 1st-99th percentile of the selection's pooled cells (one tight
-       peak plus rare extreme outliers) and a default view zoomed onto the
+       median -/+ k split-MADs of the selection's pooled cells (one tight
+       peak plus rare extreme outliers; the two sides' spreads are measured
+       separately, so a skewed peak gets an asymmetric gate; it is computed
+       from the selected samples only) and a default view zoomed onto the
        central peak (a cutoff outside the view is marked at the plot edge);
        click to replace it, "Clear gate" to drop it, "Full range" to see
        every cell (AUTO_GATE_* constants below).
@@ -140,25 +142,35 @@ _ALL_ATTRS = _BM_ATTRS + [_VOLUME_ATTR]
 _ATTR_LABELS[_VOLUME_ATTR['key']] = _VOLUME_ATTR['label']
 
 # Auto gates: these attributes are normally one tight peak with a few extreme
-# outliers, so selecting samples presets their gate to these percentiles of
-# the selection's pooled cells (replace it by clicking, or Clear gate).
+# outliers, so selecting samples presets their gate to median -/+ AUTO_GATE_K
+# split MADs of the selection's pooled cells (replace it by clicking, or Clear
+# gate). "Split" MAD: the spread below and above the median is measured
+# separately (each scaled by 1.4826 to match sigma for a normal peak), so a
+# skewed peak gets an asymmetric gate. k=4 is a fairly tight gate; k=8 keeps
+# about 93-97% of cells.
 AUTO_GATE_KEYS = ('bl_slope', 'node_dev_mean')
-AUTO_GATE_PERCENTILES = (1.0, 99.0)
+AUTO_GATE_K = 4.0
+_MAD_TO_SIGMA = 1.4826
 # Their default x view: the central peak, i.e. these percentiles widened by
-# AUTO_VIEW_PAD of their width on each side. The tails are heavy (the 1-99
-# range is often ~100x the interquartile range), so the auto-gate lines
-# usually fall outside it and are marked at the plot edge; "Full range" shows
-# every cell.
+# AUTO_VIEW_PAD of their width on each side. The tails are heavy, so an
+# auto-gate line can fall outside it and is then marked at the plot edge;
+# "Full range" shows every cell.
 AUTO_VIEW_PERCENTILES = (5.0, 95.0)
 AUTO_VIEW_PAD = 0.5
-AUTO_GATE_NOTE = (f'auto p{AUTO_GATE_PERCENTILES[0]:g}-p{AUTO_GATE_PERCENTILES[1]:g}')
+AUTO_GATE_NOTE = f'auto median+/-{AUTO_GATE_K:g} split MAD'
 
 
 def _auto_range(pooled: np.ndarray) -> tuple | None:
-    """(lower, upper) percentiles of `pooled`, or None if they don't make a range."""
+    """(lower, upper) = median -/+ AUTO_GATE_K split MADs of `pooled`, or None
+    if the cells don't make a range (too few, or no spread on either side)."""
+    pooled = pooled[np.isfinite(pooled)]
     if pooled.size < 2:
         return None
-    lo, hi = (float(x) for x in np.percentile(pooled, AUTO_GATE_PERCENTILES))
+    med = float(np.median(pooled))
+    below, above = pooled[pooled <= med], pooled[pooled >= med]
+    mad_lo = _MAD_TO_SIGMA * float(np.median(med - below))
+    mad_hi = _MAD_TO_SIGMA * float(np.median(above - med))
+    lo, hi = med - AUTO_GATE_K * mad_lo, med + AUTO_GATE_K * mad_hi
     return (lo, hi) if hi > lo else None
 
 
@@ -712,8 +724,8 @@ class MultiAttributeGatingPanel(tk.Frame):
                        text) may be called from it to drive that bar.
 
     Auto gates: for AUTO_GATE_KEYS (baseline slope, node deviation),
-    selecting samples presets the gate to AUTO_GATE_PERCENTILES of the pooled
-    selection and zooms the default view onto the central peak
+    selecting samples presets the gate to median -/+ AUTO_GATE_K split MADs of
+    the pooled selection (only the selected samples) and zooms the default view onto the central peak
     (AUTO_VIEW_PERCENTILES / AUTO_VIEW_PAD; off-view cutoffs are marked at
     the plot edge); clicking the
     plot replaces the auto gate, Clear gate removes it, "Full range" shows
@@ -1092,8 +1104,8 @@ class MultiAttributeGatingPanel(tk.Frame):
 
     @staticmethod
     def _auto_status() -> str:
-        p_lo, p_hi = AUTO_GATE_PERCENTILES
-        return f'Auto gate: percentiles {p_lo:g}–{p_hi:g} (click the plot to replace)'
+        return (f'Auto gate: median ± {AUTO_GATE_K:g} split MAD of the selection '
+                f'(click the plot to replace)')
 
     def _draw_idle_attr(self, key: str, text: str = 'Select samples\non the left'):
         st = self._attr[key]
