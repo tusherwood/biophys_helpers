@@ -1220,9 +1220,9 @@ def main():
     # Shared across steps 1 (overview), 2 (baseline density), 4 (gating) and 7
     # (new analysis dir): their directory fields are bound to this same
     # StringVar, so typing in any updates the others live, and step 7 shows
-    # it as its raw data dir. The compile page (step 6) only reads its
-    # current value once, as an initial seed, since compilation may
-    # reasonably target a different directory afterward. Starts at the last
+    # it as its raw data dir. The compile page (step 6) has its own field,
+    # seeded from this one and re-seeded whenever the experiment changes, so
+    # compilation can still target another directory. Starts at the last
     # experiment used.
     last = user_state.get('last_experiment', '')
     experiment_superdir = tk.StringVar(
@@ -1461,6 +1461,19 @@ def main():
     # -- step 6: compile ------------------------------------------------------
 
     def _compiled():
+        # Step 6 is done only if what was compiled is the current experiment
+        # (the compile page's own field can name another directory).
+        out_dir = logged.pop('compiled_out', None)
+        sd = _superdir_path()
+        if out_dir is None or sd is None or not density_categories.same_path(
+                Path(out_dir).parent, sd):
+            wiz.refresh_status()
+            messagebox.showinfo(
+                'Compile Experiment',
+                f'Compiled {out_dir}, which is not in the current experiment '
+                f'({sd or "none chosen"}). Compile this experiment to continue.',
+                parent=root)
+            return
         wiz.mark_complete(COMPILE_STEP)
         wiz.refresh_status()
         wiz.go_next()
@@ -1479,6 +1492,7 @@ def main():
         if not info['completed']:
             details.append('annotation window closed without Done — no annotations')
         out_dir = Path(info['out_dir'])
+        logged['compiled_out'] = out_dir
         _log('Compiled', f'{out_dir.name} ({info["n_samples"]} samples)', details,
              superdir=out_dir.parent)
         rows = _qc_rows()
@@ -1612,11 +1626,22 @@ def main():
     # its saved result and categories load (step 3 needs them even if step 2
     # is skipped via the sidebar). Debounced so typing doesn't rescan per key.
     pending = [None]
+    current_dir = [None]    # the last experiment directory seen (normalized)
+
+    def _experiment_changed(sd: Path):
+        """A different experiment than before: drop per-experiment state that
+        pages built for the previous one still hold."""
+        wiz.mark_incomplete(COMPILE_STEP)    # another experiment: compile it first
+        if 'compile' in pages:
+            pages['compile'].set_superdir(str(sd))
 
     def _on_dir_changed():
         pending[0] = None
         sd = _superdir_path()
-        wiz.mark_incomplete(COMPILE_STEP)    # another experiment: compile it first
+        key = density_categories._norm(sd) if sd is not None else None
+        if key is not None and key != current_dir[0]:
+            current_dir[0] = key
+            _experiment_changed(sd)
         if sd is not None:
             user_state.add_recent_experiment(sd)
             if (sd / run_pairing.STATE_FILENAME).is_file():

@@ -2419,8 +2419,24 @@ def build_embedded_page(parent: tk.Widget, *,
             if isinstance(w, CompileAnnotationWindow):
                 w._done_btn.config(text=_done_text())
 
+    def set_superdir(text: str):
+        """Point the directory field at another experiment and drop the open
+        table (it belongs to the previous one). Ignored while compiling, and
+        when the field already names that directory."""
+        if busy['value']:
+            return
+        old = superdir_var.get().strip()
+        new = (text or '').strip()
+        if old and new and density_categories.same_path(old, new):
+            return
+        superdir_var.set(new)
+        for child in panel_container.winfo_children():
+            child.destroy()
+        status_var.set('')
+
     page.primary_action = primary_action
     page.refresh_pair_runs = refresh_pair_runs
+    page.set_superdir = set_superdir
     page.is_busy = lambda: busy['value']
     return page
 
