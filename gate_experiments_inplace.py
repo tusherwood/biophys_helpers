@@ -760,6 +760,7 @@ class MultiAttributeGatingPanel(tk.Frame):
         self._remaining: list = list(columns)
         self._history: list = []
         self._active_selection: list | None = None
+        self._anchor_name: str | None = None  # last plain-clicked sample, for shift-range
 
         self._specs = list(_BM_ATTRS) + ([_VOLUME_ATTR] if self._volume_data else [])
         self._spec = {s['key']: s for s in self._specs}
@@ -790,6 +791,7 @@ class MultiAttributeGatingPanel(tk.Frame):
         self._listbox.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         self._listbox.bind('<<ListboxSelect>>', self._on_select)
+        self._listbox.bind('<Button-1>', self._on_list_click)
 
         btn_frame = tk.Frame(left)
         btn_frame.pack(fill=tk.X, pady=8)
@@ -918,6 +920,33 @@ class MultiAttributeGatingPanel(tk.Frame):
                              f"[{kind}]")
         style_finalize_button(self._done_btn, n_done == n_total)
         self._back_btn.config(state=tk.NORMAL if self._history else tk.DISABLED)
+
+    def _on_list_click(self, event):
+        """Plain click keeps the listbox's own toggle and sets the range anchor;
+        shift-click selects the anchor, the clicked sample and every sample
+        between them (added to the current selection, anchor unchanged)."""
+        if not self._remaining:
+            return None
+        idx = self._listbox.nearest(event.y)
+        if idx < 0 or idx >= len(self._remaining):
+            return None
+        if event.state & 0x0001:
+            # Tk's own Shift-click does nothing in multiple-select mode, so
+            # handle it fully here (and stop the default binding).
+            if self._anchor_name in self._remaining:
+                a, b = sorted((self._remaining.index(self._anchor_name), idx))
+                for i in range(a, b + 1):
+                    self._listbox.selection_set(i)
+            else:   # no anchor yet: behave like a plain click
+                if self._listbox.selection_includes(idx):
+                    self._listbox.selection_clear(idx)
+                else:
+                    self._listbox.selection_set(idx)
+                self._anchor_name = self._remaining[idx]
+            self._on_select(None)   # selection_set doesn't fire <<ListboxSelect>>
+            return 'break'
+        self._anchor_name = self._remaining[idx]
+        return None
 
     def _on_select(self, _event):
         indices = self._listbox.curselection()
