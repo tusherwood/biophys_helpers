@@ -96,7 +96,7 @@ import matplotlib.pyplot as plt
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
-from gating.common import style_finalize_button
+from gating.common import green_progressbar_style, style_finalize_button
 from gating.gates import (MASS_GATE_COLUMNS, mass_attr_values, mass_gate_mask,
                           write_gate_file)
 
@@ -809,7 +809,8 @@ class MultiAttributeGatingPanel(tk.Frame):
         tk.Label(self._progress_frame, textvariable=self._progress_var,
                  anchor='w', justify='left', wraplength=240,
                  font=('TkDefaultFont', 8)).pack(fill=tk.X)
-        self._progress = ttk.Progressbar(self._progress_frame, mode='determinate')
+        self._progress = ttk.Progressbar(self._progress_frame, mode='determinate',
+                                         style=green_progressbar_style())
         self._progress.pack(fill=tk.X, pady=(2, 0))
 
         # --- right: attribute grid (2x2, or 2x3 with volume) ---

@@ -2321,7 +2321,10 @@ def build_embedded_page(parent: tk.Widget, *,
         status_label.configure(foreground=_STATUS_COLORS[kind])
         status_var.set(text)
 
-    progress_bar = ttk.Progressbar(page, mode='determinate', maximum=1.0)
+    # Lazy: gating.common pulls in matplotlib, which headless compiles don't need.
+    from gating.common import green_progressbar_style
+    progress_bar = ttk.Progressbar(page, mode='determinate', maximum=1.0,
+                                   style=green_progressbar_style())
     busy = {'value': False}
 
     panel_container = ttk.Frame(page)

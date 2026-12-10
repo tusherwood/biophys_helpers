@@ -20,7 +20,7 @@ write_log             Write plain-text cutoff log (caller provides header lines)
 
 import sys
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk
 
 import matplotlib
 matplotlib.use('TkAgg')
@@ -41,6 +41,21 @@ _FINALIZE_ENABLED_STYLE = dict(bg='#2a6f2a', fg='white',
                                activebackground='#245e24', activeforeground='white')
 _FINALIZE_DISABLED_STYLE = dict(bg='#b8b8b8', fg='#e4e4e4',
                                 activebackground='#b8b8b8', activeforeground='#e4e4e4')
+
+
+GREEN_PROGRESSBAR_STYLE = 'Green.Horizontal.TProgressbar'
+
+
+def green_progressbar_style() -> str:
+    """
+    Name of a green determinate progress bar style (configure it once, then
+    pass it as `style=` to ttk.Progressbar). Native themes (Windows 'vista')
+    draw their own green and ignore the colors; themes like 'clam', which the
+    compile page switches the whole app to, would otherwise draw it blue.
+    """
+    ttk.Style().configure(GREEN_PROGRESSBAR_STYLE,
+                          background='#06b025', troughcolor='#e6e6e6')
+    return GREEN_PROGRESSBAR_STYLE
 
 
 def style_finalize_button(btn: tk.Button, enabled: bool):
