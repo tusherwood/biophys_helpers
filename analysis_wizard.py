@@ -177,7 +177,10 @@ _NEW_ANALYSIS_DIR_TEXT = (
     "Scaffold the downstream analysis for this experiment: Create makes the "
     "code and data_analysis dirs named after the experiment directory, then "
     "you can copy in its compiled data and gating summary (the analysis log "
-    "comes along). A finished copy moves on to the summary."
+    "comes along). A finished copy moves on to the summary. To reanalyse an "
+    "experiment whose dirs already exist, tick Replace first: Copy then erases "
+    "the existing data/ and gating/ (after a confirmation) and copies the "
+    "current versions in; the code dir and fig/ are kept."
 )
 
 _MASS_NOTE = (
@@ -1648,8 +1651,9 @@ def main():
     # -- step 7: new analysis dir -------------------------------------------
 
     def _dir_created(raw_dir, code_dir, data_dir):
-        _log('New analysis dir', f'created {data_dir}', [f'code: {code_dir}'],
-             superdir=raw_dir)
+        reused = getattr(pages.get('new_dir'), 'reused', False)
+        _log('New analysis dir', f'{"reusing existing" if reused else "created"} {data_dir}',
+             [f'code: {code_dir}'], superdir=raw_dir)
 
     def _dir_copied(data_dir, jobs):
         # The experiment copied from, not whatever the shared field says now.
@@ -1657,6 +1661,9 @@ def main():
         sd = Path(raw) if raw is not None and Path(raw).is_dir() else None
         details = [f'{Path(src).name} → {Path(dst)}' for src, dst in jobs]
         skipped = getattr(pages.get('new_dir'), 'skipped', [])
+        erased = getattr(pages.get('new_dir'), 'erased', [])
+        if erased:
+            details.append('erased first: ' + ', '.join(str(Path(p)) for p in erased))
         if skipped:
             details.append('left out: ' + ', '.join(Path(p).name for p in skipped))
         if sd is not None:

@@ -9,6 +9,13 @@ then looks in the chosen raw dir for
   - *_gating_summary  -> copied to <name>/gating/
 and shows what it found. Nothing is copied until you click Copy.
 
+Reanalysis: if the analysis dirs already exist, tick "Replace an existing
+analysis" before Create. Create then reuses the existing dirs, and Copy first
+erases the destination folders it is about to fill (<name>/data, <name>/gating;
+only the ones being copied, after a confirmation listing them) so they end up
+holding exactly the current raw-dir versions. The code dir and fig/ are never
+touched.
+
 Edit the paths below to match this computer's setup.
 
 Embedding: `build_embedded_page(parent, raw_dir_var=..., on_close=...,
@@ -43,6 +50,9 @@ DATA_ANALYSIS_DIR = Path(r"C:\Users\thomasu\MIT Dropbox\Thomas Usherwood\data_an
 RAW_DATA_DIR = Path(r"D:\raw_data")
 
 CHUNK = 8 * 1024 * 1024
+
+REPLACE_TEXT = ("Replace an existing analysis (reanalysis): reuse its dirs and erase the "
+                "data/ and gating/ it holds before copying the current ones in")
 
 
 @dataclass(frozen=True)
@@ -114,14 +124,31 @@ def fmt_bytes(n):
     return f"{n:.1f} TB"
 
 
-def copy_trees(jobs, msgs, cancel, skip=()):
+def check_erasable(path, data_dir):
+    """Raise ValueError unless `path` is a real (non-symlink) folder directly inside
+    `data_dir`, which must itself sit directly inside DATA_ANALYSIS_DIR. The erase
+    never reaches anywhere else."""
+    path, data_dir = Path(path), Path(data_dir)
+    if path.is_symlink():
+        raise ValueError(f"{path} is a symlink")
+    if (path.resolve().parent != data_dir.resolve()
+            or data_dir.resolve().parent != DATA_ANALYSIS_DIR.resolve()):
+        raise ValueError(f"{path} is not a folder of an analysis dir in {DATA_ANALYSIS_DIR}")
+
+
+def copy_trees(jobs, msgs, cancel, skip=(), erase=()):
     """Copy each (src_dir, dest_dir) tree's contents into dest_dir, posting progress to msgs.
 
     Files whose source path is in `skip` are left out. Runs on a worker thread.
-    Never overwrites: an existing destination file is an error.
+    Never overwrites: an existing destination file is an error, except that the
+    folders in `erase` are deleted first (the caller has already confirmed and
+    checked them with check_erasable).
     """
     skip = {Path(p) for p in skip}
     try:
+        for d in erase:
+            msgs.put(("erasing", str(d)))
+            shutil.rmtree(d)
         files = []
         for src, dest in jobs:
             for root, _, names in os.walk(src):
@@ -173,6 +200,9 @@ class NewAnalysisPanel(ttk.Frame):
         self.rows = []  # (target, enabled BooleanVar, candidates, Combobox|None, size Label)
         self.size_cache = {}
         self.skipped = []  # source files the last copy left out (see skipped_files)
+        self.erased = []   # destination folders the last copy erased first (Replace)
+        self.reused = False  # Create found existing analysis dirs and reused them
+        self.replace_var = tk.BooleanVar(value=False)
         self.msgs = queue.Queue()
         self.cancel = threading.Event()
         self.worker = None
@@ -232,6 +262,8 @@ class NewAnalysisPanel(ttk.Frame):
         self.browse_raw_btn.grid(row=0, column=0, padx=(0, 6))
         self.create_btn = ttk.Button(btns, text="Create", command=self.create)
         self.create_btn.grid(row=0, column=1)
+        ttk.Checkbutton(self.pick, text=REPLACE_TEXT, variable=self.replace_var).grid(
+            row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
         self.raw_names = (sorted((p.name for p in RAW_DATA_DIR.iterdir() if p.is_dir()),
                                  reverse=True)  # newest first (names are date-prefixed)
@@ -248,9 +280,12 @@ class NewAnalysisPanel(ttk.Frame):
         ttk.Label(f, textvariable=self.raw_dir_var).grid(row=0, column=1, sticky="w")
         self.preview_lbl = ttk.Label(f, text="", justify="left")
         self.preview_lbl.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Checkbutton(f, text=REPLACE_TEXT, variable=self.replace_var,
+                        command=self.refresh_preview).grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.create_btn = ttk.Button(f, text="Create",
                                      command=lambda: self.create(self._var_raw_dir()))
-        self.create_btn.grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        self.create_btn.grid(row=3, column=0, columnspan=2, sticky="w", pady=(8, 0))
         self.raw_dir_var.trace_add("write", lambda *_: self._raw_dir_changed())
         self.refresh_preview()
 
@@ -271,6 +306,8 @@ class NewAnalysisPanel(ttk.Frame):
         self.rows = []
         self.jobs = []
         self.skipped = []
+        self.erased = []
+        self.reused = False
         for w in self.disc.winfo_children():
             w.destroy()
         for attr in ("copy_btn", "cache_chk"):
@@ -294,9 +331,13 @@ class NewAnalysisPanel(ttk.Frame):
             lines.append(err)
             color = "firebrick"
         else:
+            replace = self.replace_var.get()
             for d in (BIOPHYS_CODE_DIR / raw_dir.name, DATA_ANALYSIS_DIR / raw_dir.name):
-                if d.exists():
-                    lines.append(f"{d}  (already exists)")
+                if d.exists() and replace:
+                    lines.append(f"{d}  (exists: will be reused; its copied folders are "
+                                 f"replaced at Copy)")
+                elif d.exists():
+                    lines.append(f"{d}  (already exists: tick Replace to reanalyse it)")
                     color = "firebrick"
                 else:
                     lines.append(f"Will create {d}")
@@ -342,22 +383,28 @@ class NewAnalysisPanel(ttk.Frame):
             return
         code_dir = BIOPHYS_CODE_DIR / name
         data_dir = DATA_ANALYSIS_DIR / name
-        for d in (code_dir, data_dir):
-            if d.exists():
-                messagebox.showerror("Already exists", f"{d} already exists", parent=self)
-                return
+        existing = [d for d in (code_dir, data_dir) if d.exists()]
+        if existing and not self.replace_var.get():
+            messagebox.showerror(
+                "Already exists",
+                "\n".join(f"{d} already exists" for d in existing)
+                + "\n\nTo reanalyse this experiment, tick \"Replace an existing "
+                  "analysis\" and Create again.", parent=self)
+            return
+        parts = (code_dir, data_dir / "fig", data_dir / "data")
+        was = {p: p.exists() for p in parts}
         try:
-            code_dir.mkdir(parents=True)
-            (data_dir / "fig").mkdir(parents=True)
-            (data_dir / "data").mkdir()
+            for p in parts:
+                p.mkdir(parents=True, exist_ok=True)
         except OSError as e:
             messagebox.showerror("Could not create directories", str(e), parent=self)
             return
 
         self.name, self.data_dir = name, data_dir
+        self.reused = bool(existing)
         self.pick.grid_remove()
         self.created_lbl.config(text="\n".join(
-            f"Created {p}" for p in (code_dir, data_dir / "fig", data_dir / "data")))
+            f"{'Using existing' if was[p] else 'Created'} {p}" for p in parts))
         self.show_discovery(raw_dir)
         if self._on_created is not None:
             self._on_created(raw_dir, code_dir, data_dir)
@@ -494,7 +541,36 @@ class NewAnalysisPanel(ttk.Frame):
                 for i, (t, var, *_) in enumerate(self.rows) if var.get()]
         if not jobs:
             return
+        filled = [dest for _, dest in jobs if dest.is_dir() and any(dest.iterdir())]
+        erase = []
+        if filled and not self.replace_var.get():
+            messagebox.showerror(
+                "Destination not empty",
+                "\n".join(f"{d} already has files" for d in filled)
+                + "\n\nCopy never overwrites. To replace them, tick \"Replace an existing "
+                  "analysis\" (before Create).", parent=self)
+            return
+        if filled:
+            try:
+                for d in filled:
+                    check_erasable(d, self.data_dir)
+            except ValueError as e:
+                messagebox.showerror("Cannot erase", str(e), parent=self)
+                return
+            lines = []
+            for d in filled:
+                n_files, n_bytes = tree_size(d)
+                lines.append(f"{d}   ({n_files} files, {fmt_bytes(n_bytes)})")
+            if not messagebox.askyesno(
+                    "Erase existing analysis data",
+                    "This permanently deletes:\n\n" + "\n".join(lines)
+                    + "\n\nand copies the current versions from the raw data dir in "
+                      "their place. The code dir and fig/ are not touched.\n\nContinue?",
+                    icon="warning", default="no", parent=self):
+                return
+            erase = filled
         self.jobs = jobs
+        self.erased = erase
         self.skipped = self.skipped_files()
         for w in self.disc.winfo_children():
             self._set_enabled(w, False)
@@ -504,7 +580,7 @@ class NewAnalysisPanel(ttk.Frame):
         self.cancel_btn.state(["!disabled"])
         self.status.config(text="Scanning...")
         self.worker = threading.Thread(target=copy_trees,
-                                       args=(jobs, self.msgs, self.cancel, self.skipped),
+                                       args=(jobs, self.msgs, self.cancel, self.skipped, erase),
                                        daemon=True)
         tk_gc.pause()     # GC stays on Tk's thread while the worker runs
         self.worker.start()
@@ -525,7 +601,10 @@ class NewAnalysisPanel(ttk.Frame):
                 msg = self.msgs.get_nowait()
             except queue.Empty:
                 break
-            if msg[0] == "file":
+            if msg[0] == "erasing":
+                self.cur_file = Path(msg[1]).name
+                self.cur_bytes = "Erasing"
+            elif msg[0] == "file":
                 self.cur_file = Path(msg[1]).name
             elif msg[0] == "progress":
                 done, total = msg[1], msg[2]
