@@ -143,6 +143,7 @@ import run_pairing
 import sample_name_parser
 import sample_qc
 import user_state
+import vit_cache
 
 
 # ---------------------------------------------------------------------------
@@ -714,7 +715,8 @@ class OverviewPage(ttk.Frame):
     checklist, sample-name check, Continue and the analysis log."""
 
     def __init__(self, parent, *, superdir_var: tk.StringVar, wizard_ref, stage_steps: dict,
-                 summary_step: int | None = None, pair_runs_var: tk.BooleanVar | None = None):
+                 summary_step: int | None = None, pair_runs_var: tk.BooleanVar | None = None,
+                 cache_vars: tuple | None = None):
         super().__init__(parent)
         self._superdir = superdir_var
         self._wiz = wizard_ref           # callable() -> Wizard
@@ -748,6 +750,23 @@ class OverviewPage(ttk.Frame):
                 side=tk.LEFT, padx=(12, 6), pady=4)
             ttk.Label(mode, text='D2O-paired adds a run-pairing table after sample annotation '
                                  'in the compile step (a "pairing" sheet in the workbook).',
+                      foreground='#555').pack(side=tk.LEFT, padx=12)
+
+        if cache_vars is not None:
+            vit_var, vqvae_var = cache_vars
+            caches = ttk.LabelFrame(self, text='ML caches to save (compile step)')
+            caches.pack(fill=tk.X, padx=8, pady=(8, 0))
+            vit_chk = ttk.Checkbutton(caches, text='Vision transformer (smr_vision)',
+                                      variable=vit_var)
+            vit_chk.pack(side=tk.LEFT, padx=6, pady=4)
+            Tooltip(vit_chk, 'vit_cache/ in the compiled folder: every sample\'s gated '
+                             'cells merged into one CELLGROUPED hdf5 + parquet, with '
+                             'samples.tsv, ready to copy to the cluster for smr_vision.')
+            vq_chk = ttk.Checkbutton(caches, text='VQ-VAE crops', variable=vqvae_var)
+            vq_chk.pack(side=tk.LEFT, padx=(12, 6), pady=4)
+            Tooltip(vq_chk, 'concat_vqvae_cache.pt + its metadata parquet: 32x32 crops '
+                            'of the gated cells, for VAEImagingAnalysis.')
+            ttk.Label(caches, text='Either, both or neither; the workbook is always written.',
                       foreground='#555').pack(side=tk.LEFT, padx=12)
 
         self._table = ttk.Frame(self)
@@ -1046,7 +1065,12 @@ class SummaryPage(ttk.Frame):
             self._row(r, 'Workbook', _file_text(xlsx), xlsx if xlsx.is_file() else None,
                       ok=xlsx.is_file())
             r += 1
-            self._row(r, 'Crop cache', _crop_cache_text(compiled), None)
+            self._row(r, 'VQ-VAE crop cache', _crop_cache_text(compiled), None)
+            r += 1
+            vit = compiled / vit_cache.BUNDLE_DIRNAME
+            self._row(r, 'Vision transformer cache',
+                      f'{vit.name}/  ({vit_cache.summary_text(vit)})' if vit.is_dir()
+                      else 'not written', vit if vit.is_dir() else None)
             r += 1
         self._row(r, 'Analysis folder', str(data_root) + ('' if data_root.is_dir()
                                                            else '  (not created)'),
@@ -1236,6 +1260,10 @@ def main():
     # if it already has saved run pairing, else at the default (Standard
     # unless --pair-runs); the user can then change it.
     pair_runs_var = tk.BooleanVar(value=args.pair_runs)
+    # ML caches the compile step writes, chosen on the Overview page. Not
+    # remembered: every launch starts at the vision transformer cache only.
+    save_vit_var = tk.BooleanVar(value=True)
+    save_vqvae_var = tk.BooleanVar(value=False)
     batch_window = density_categories.BatchWindowLauncher()
     records_cache = sample_qc.RecordsCache()
     pages: dict = {}           # page objects step builders hand back for later calls
@@ -1273,7 +1301,7 @@ def main():
         pages['overview'] = OverviewPage(
             parent, superdir_var=experiment_superdir, wizard_ref=wiz_,
             stage_steps=STAGE_STEPS, summary_step=SUMMARY_STEP,
-            pair_runs_var=pair_runs_var)
+            pair_runs_var=pair_runs_var, cache_vars=(save_vit_var, save_vqvae_var))
         return pages['overview']
 
     def _on_show_overview():
@@ -1501,7 +1529,8 @@ def main():
         sources = info['column_sources']
         cols = [f'{c} (from names: {sources[c]})' if c in sources else c
                 for c in info['custom_cols']]
-        details = [f'annotation columns: {", ".join(cols) if cols else "none"}']
+        details = [f'annotation columns: {", ".join(cols) if cols else "none"}',
+                   f'ML caches: {", ".join(info.get("caches") or []) or "none"}']
         if info['coulter_pairs']:
             details.append(f'{info["coulter_pairs"]} sample(s) paired with a Coulter column')
         if pair_runs_var.get():
@@ -1532,7 +1561,8 @@ def main():
             on_done=_compiled, auto_detect_names=True,
             records_provider=records_cache.get,
             on_busy=_compile_busy, on_compiled=_compile_logged,
-            pair_runs=pair_runs_var.get)
+            pair_runs=pair_runs_var.get,
+            save_vqvae=save_vqvae_var.get, save_vit=save_vit_var.get)
         pages['compile'] = page
         return page
 
