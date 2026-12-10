@@ -245,7 +245,8 @@ class QCPage(ttk.Frame):
         self._superdir = superdir_var
         self._cache = cache
         self._rows: list = []
-        self._loaded = False
+        self._rows_dir: str | None = None   # normalized dir self._rows were loaded for
+        self._job_dir: str | None = None    # normalized dir the running load is for
         self._sort = ('flags', False)
         self._job = None
 
@@ -281,18 +282,34 @@ class QCPage(ttk.Frame):
         self._tree.tag_configure('flagged', background='#fde2e2')
         self._tree.tag_configure('ok', background='#ffffff')
 
+    def _current_dir(self) -> str | None:
+        text = self._superdir.get().strip()
+        return dc._norm(text) if text and Path(text).is_dir() else None
+
     def loaded_rows(self) -> list | None:
-        """The QC rows of the last completed load (None while none has
-        finished, or while one is running)."""
-        return None if self._job is not None or not self._loaded else list(self._rows)
+        """The QC rows of the last completed load, if it was for the current
+        experiment directory (None while none has finished, while one is
+        running, or when the directory has changed since)."""
+        if self._job is not None or self._rows_dir is None                 or self._rows_dir != self._current_dir():
+            return None
+        return list(self._rows)
+
+    def _clear(self):
+        self._rows = []
+        self._rows_dir = None
+        self._tree.delete(*self._tree.get_children())
 
     def refresh(self, *, force: bool = False):
         text = self._superdir.get().strip()
         if not text or not Path(text).is_dir():
+            self._clear()
             self._summary.configure(text='Choose an experiment directory first.')
             return
         if self._job is not None:
-            return
+            return      # _poll reloads if the directory changed meanwhile
+        if self._rows_dir is not None and self._rows_dir != dc._norm(text):
+            self._clear()   # don't show the previous experiment's rows while loading
+        self._job_dir = dc._norm(text)
         self._summary.configure(text='Loading samples (gates applied)…')
         self._progress.pack(side=tk.RIGHT, padx=8)
         self._progress.start(12)
@@ -319,11 +336,16 @@ class QCPage(ttk.Frame):
         tk_gc.resume()
         self._progress.stop()
         self._progress.pack_forget()
+        if self._job_dir != self._current_dir():
+            # The directory changed while loading: load the current one.
+            self.refresh()
+            return
         if 'error' in result:
+            self._clear()
             self._summary.configure(text=f'Could not load the samples — {result["error"]}')
             return
         self._rows = result.get('rows', [])
-        self._loaded = True
+        self._rows_dir = self._job_dir
         n_flag = sum(1 for r in self._rows if r.flags)
         self._summary.configure(text=(
             f'{len(self._rows)} samples — '
