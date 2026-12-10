@@ -75,6 +75,7 @@ Usage:
     python gate_experiments_inplace.py <superdir>
 """
 import argparse
+import os
 import re
 import sys
 import threading
@@ -1526,16 +1527,31 @@ def build_embedded_page(parent: tk.Widget, *,
     # discard in-progress gating over an incidental edit that leaves the
     # effective directory the same; the button above remains for an
     # explicit manual re-discover (e.g. after files changed on disk without
-    # the path itself changing).
+    # the path itself changing). Paths are compared normalized (a trailing
+    # slash or case change is the same directory), and the check is
+    # debounced so a directory passed through while typing (e.g. the parent
+    # raw_data folder) doesn't start a scan on the Tk thread.
     _last_auto_dir = {'value': None}
+    _auto_job = {'id': None}
 
-    def _auto_discover(*_a):
+    def _auto_discover():
+        _auto_job['id'] = None
+        if not page.winfo_exists():
+            return
         text = superdir_var.get().strip()
-        if text and Path(text).is_dir() and text != _last_auto_dir['value']:
-            _last_auto_dir['value'] = text
+        if not text or not Path(text).is_dir():
+            return
+        key = os.path.normcase(os.path.normpath(text))
+        if key != _last_auto_dir['value']:
+            _last_auto_dir['value'] = key
             _discover()
 
-    superdir_var.trace_add('write', _auto_discover)
+    def _schedule_auto_discover(*_a):
+        if _auto_job['id'] is not None:
+            page.after_cancel(_auto_job['id'])
+        _auto_job['id'] = page.after(500, _auto_discover)
+
+    superdir_var.trace_add('write', _schedule_auto_discover)
     _auto_discover()
 
     def primary_action():
