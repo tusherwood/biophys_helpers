@@ -1232,8 +1232,9 @@ def main():
     # copy to SMRFXMAnalysis' batch window).
     categories = density_categories.CategoryModel()
     # Analysis type from the Overview page: D2O-paired adds the run-pairing
-    # table to the compile step. Standard unless --pair-runs; an experiment
-    # that already has saved run pairing selects D2O-paired when opened.
+    # table to the compile step. Each experiment opened starts at D2O-paired
+    # if it already has saved run pairing, else at the default (Standard
+    # unless --pair-runs); the user can then change it.
     pair_runs_var = tk.BooleanVar(value=args.pair_runs)
     batch_window = density_categories.BatchWindowLauncher()
     records_cache = sample_qc.RecordsCache()
@@ -1645,6 +1646,7 @@ def main():
         pages built for the previous one still hold."""
         wiz.mark_incomplete(COMPILE_STEP)    # another experiment: compile it first
         auto_opened[0] = False               # its own batch window
+        pair_runs_var.set((sd / run_pairing.STATE_FILENAME).is_file() or args.pair_runs)
         if 'compile' in pages:
             pages['compile'].set_superdir(str(sd))
 
@@ -1657,8 +1659,6 @@ def main():
             _experiment_changed(sd)
         if sd is not None:
             user_state.add_recent_experiment(sd)
-            if (sd / run_pairing.STATE_FILENAME).is_file():
-                pair_runs_var.set(True)
             wiz.prebuild(1)
         wiz.refresh_status()
         if 'overview' in pages:
