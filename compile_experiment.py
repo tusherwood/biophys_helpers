@@ -2414,7 +2414,14 @@ def build_embedded_page(parent: tk.Widget, *,
             _discover()
 
     def refresh_pair_runs():
-        """Relabel an open annotation table's Done for the current pair_runs."""
+        """Relabel an open annotation table's Done for the current pair_runs,
+        and leave an open run-pairing table (back to the annotations) when
+        pair_runs is now off, so Compile can't write a pairing sheet."""
+        if not _pairing() and not busy['value']:
+            for w in panel_container.winfo_children():
+                if (isinstance(w, run_pairing.RunPairingPanel) and w.winfo_manager()
+                        and w._on_back is not None):
+                    w._on_back()
         for w in panel_container.winfo_children():
             if isinstance(w, CompileAnnotationWindow):
                 w._done_btn.config(text=_done_text())
