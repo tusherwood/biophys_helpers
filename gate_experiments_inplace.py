@@ -1432,9 +1432,11 @@ def build_embedded_page(parent: tk.Widget, *,
     Pass an existing `superdir_var` (rather than `initial_superdir`) to bind
     this page's directory field to a StringVar shared with another page.
 
-    `on_finalized`, if given, is called once each time the embedded panel's
-    "Finalize gating" is clicked (i.e. its own on_done) — e.g. a wizard uses
-    this to enable its Next button. `on_discover`, if given, is called at the
+    `on_finalized(superdir)`, if given, is called once each time the embedded
+    panel's "Finalize gating" is clicked (i.e. its own on_done), with the
+    directory whose gate files were written (the one discovered, which the
+    field may no longer show) — e.g. a wizard uses this to enable its Next
+    button. `on_discover`, if given, is called at the
     start of every discovery run — whether from the button or automatic —
     before this page's own state is reset — e.g. the same wizard uses this
     to re-disable Next, since a fresh discovery means whatever was
@@ -1508,7 +1510,7 @@ def build_embedded_page(parent: tk.Widget, *,
         def on_done():
             status_var.set(f"Gate files written; summary in: {written.get('out')}")
             if on_finalized is not None:
-                on_finalized()
+                on_finalized(superdir)
 
         gating_panel = MultiAttributeGatingPanel(
             panel_container, columns, mass_data, on_finish,

@@ -1429,13 +1429,19 @@ def main():
 
     # -- step 4: gating -----------------------------------------------------
 
-    def _gating_finalized():
-        wiz.mark_complete(3)
-        wiz.mark_incomplete(COMPILE_STEP)    # new gates -> compile again
+    def _gating_finalized(gated_dir):
+        # Logged against the directory actually gated; step 4 is complete
+        # only if that is the current experiment.
+        sd = _superdir_path()
+        current = sd is not None and density_categories.same_path(gated_dir, sd)
+        if current:
+            wiz.mark_complete(3)
+            wiz.mark_incomplete(COMPILE_STEP)    # new gates -> compile again
         wiz.refresh_status()
-        st = wiz.status.get('gating')
-        _log('Gating finalized', st.detail if st is not None else 'gate files written')
-        logged['gates_kept'] = density_categories._norm(_superdir_path() or '')
+        st = wiz.status.get('gating') if current else None
+        _log('Gating finalized', st.detail if st is not None else 'gate files written',
+             superdir=Path(gated_dir))
+        logged['gates_kept'] = density_categories._norm(gated_dir)
 
     def build_gating(parent):
         page = gate_experiments_inplace.build_embedded_page(
