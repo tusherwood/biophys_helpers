@@ -249,6 +249,38 @@ def open_in_vscode(path) -> str | None:
     return None
 
 
+# The MATLAB SMR analysis repo the overview page opens MATLAB in.
+SMR_ANALYSIS_DIR = new_analysis_dir.BIOPHYS_CODE_DIR.parent.parent / 'smr_data_analysis'
+
+
+def _matlab_exe() -> str | None:
+    """matlab.exe: on PATH, else the newest default Windows install."""
+    found = shutil.which('matlab')
+    if found:
+        return found
+    if os.name == 'nt':
+        installs = sorted(Path(os.environ.get('ProgramFiles', r'C:\Program Files'), 'MATLAB')
+                          .glob('R*/bin/matlab.exe'))
+        if installs:
+            return str(installs[-1])
+    return None
+
+
+def open_matlab(folder) -> str | None:
+    """Start MATLAB with `folder` as its startup folder; an error message or None."""
+    if not Path(folder).is_dir():
+        return f'Not found: {folder}'
+    exe = _matlab_exe()
+    if exe is None:
+        return 'MATLAB was not found (install it, or add matlab to PATH).'
+    try:
+        subprocess.Popen([exe, '-sd', str(folder)],
+                         creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    except OSError as exc:
+        return str(exc)
+    return None
+
+
 def fmt_bytes(n: float) -> str:
     for unit in ('B', 'KB', 'MB', 'GB'):
         if n < 1024 or unit == 'GB':
@@ -744,8 +776,22 @@ class OverviewPage(ttk.Frame):
         names.bind('<Configure>', lambda e: self._names_label.configure(
             wraplength=max(e.width - 160, 200)))
 
-        ttk.Label(self, text=_MASS_NOTE, foreground='#555', wraplength=900,
-                  justify='left').pack(anchor='w', padx=8, pady=(8, 0))
+        mass = ttk.Frame(self)
+        mass.pack(fill=tk.X, padx=8, pady=(8, 0))
+        matlab_btn = ttk.Button(mass, text='Open MATLAB in smr_data_analysis',
+                                command=self._open_matlab)
+        matlab_btn.pack(side=tk.RIGHT, padx=(8, 0))
+        Tooltip(matlab_btn, f'Start MATLAB with {SMR_ANALYSIS_DIR} as the current folder.')
+        mass_label = ttk.Label(mass, text=_MASS_NOTE, foreground='#555', wraplength=700,
+                               justify='left')
+        mass_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        mass.bind('<Configure>', lambda e: mass_label.configure(
+            wraplength=max(e.width - 280, 200)))
+
+    def _open_matlab(self):
+        error = open_matlab(SMR_ANALYSIS_DIR)
+        if error:
+            messagebox.showerror('Open MATLAB', error)
 
     # -- directory pickers ------------------------------------------------------
 
