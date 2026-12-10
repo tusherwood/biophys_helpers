@@ -411,6 +411,7 @@ class BaselineDensityGUI(ttk.Frame):
         self._rfreq = tk.StringVar(value='' if rfreq is None else f'{rfreq:g}')
         self._per_sample = tk.BooleanVar(value=per_sample_rfreq)
         self._checked: dict[str, bool] = {}
+        self._anchor_iid: str | None = None  # last plain-clicked row, for shift-range
         self._densities: dict[str, float] = {}
         self._names: dict[str, str] = {}
         self._model = category_model if category_model is not None else density_categories.CategoryModel()
@@ -657,6 +658,7 @@ class BaselineDensityGUI(ttk.Frame):
         next Run for it still loads its saved categories."""
         self._tree.delete(*self._tree.get_children())
         self._checked.clear()
+        self._anchor_iid = None
         self._densities.clear()
         self._names.clear()
         self._loaded_dir = None
@@ -667,6 +669,7 @@ class BaselineDensityGUI(ttk.Frame):
     def _populate_table(self, rows: list, cal: dict, per_sample: bool):
         self._tree.delete(*self._tree.get_children())
         self._checked.clear()
+        self._anchor_iid = None
         self._densities.clear()
         self._names.clear()
         self._show_rfreq_column(per_sample)
@@ -770,7 +773,17 @@ class BaselineDensityGUI(ttk.Frame):
         iid = self._tree.identify_row(event.y)
         if not iid:
             return
-        self._set_checked(iid, not self._checked[iid])
+        anchor = self._anchor_iid
+        if (event.state & 0x0001) and anchor in self._checked:
+            # Shift-click: tick the anchor row, the clicked row and every row
+            # between them. The anchor stays put so the range can be adjusted.
+            rows = list(self._tree.get_children())
+            a, b = sorted((rows.index(anchor), rows.index(iid)))
+            for between in rows[a:b + 1]:
+                self._set_checked(between, True)
+        else:
+            self._set_checked(iid, not self._checked[iid])
+            self._anchor_iid = iid
         self._update_average()
 
     def _set_checked(self, iid: str, value: bool):
@@ -870,6 +883,7 @@ class BaselineDensityGUI(ttk.Frame):
             self._message.configure(text=f'No buoyant mass CSVs found under {superdir}.')
             self._tree.delete(*self._tree.get_children())
             self._checked.clear()
+            self._anchor_iid = None
             self._densities.clear()
             self._names.clear()
             self._model.set_samples(superdir, [])
