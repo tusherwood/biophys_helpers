@@ -57,15 +57,22 @@ TARGETS = (
     Target("gating summary", "*_gating_summary", "gating"),
 )
 
-# The concatenated VQ-VAE crop cache inside a *_compiled dir (written by
-# compile_experiment.py). Often GBs, so it is left out of the copy unless its
-# own checkbox (off by default) is ticked.
+# The ML caches inside a *_compiled dir (written by compile_experiment.py): the
+# concatenated VQ-VAE crop cache and the vision transformer cache folder. Often
+# GBs, so they are left out of the copy unless their checkbox (off by default)
+# is ticked.
 VQVAE_CACHE_FILES = ("concat_vqvae_cache.pt", "concat_vqvae_cache_metadata.parquet")
+VIT_CACHE_DIR = "vit_cache"     # vit_cache.BUNDLE_DIRNAME
 
 
 def vqvae_cache_files(compiled_dir):
-    """The crop-cache files present directly inside compiled_dir."""
-    return [compiled_dir / n for n in VQVAE_CACHE_FILES if (compiled_dir / n).is_file()]
+    """The ML-cache files inside compiled_dir: the VQ-VAE pair and everything in
+    the vision transformer cache folder."""
+    files = [compiled_dir / n for n in VQVAE_CACHE_FILES if (compiled_dir / n).is_file()]
+    vit = compiled_dir / VIT_CACHE_DIR
+    if vit.is_dir():
+        files += sorted(p for p in vit.rglob("*") if p.is_file())
+    return files
 
 
 def name_error(name):
@@ -399,9 +406,10 @@ class NewAnalysisPanel(ttk.Frame):
                 self.update_size(len(self.rows) - 1)
 
         n = len(TARGETS) + 1
-        # The crop cache inside the compiled dir: its own checkbox, off by default.
+        # The ML caches inside the compiled dir: their own checkbox, off by default.
         self.cache_var = tk.BooleanVar(value=False)
-        self.cache_chk = ttk.Checkbutton(f, text="VQ-VAE crop cache", variable=self.cache_var)
+        self.cache_chk = ttk.Checkbutton(f, text="ML caches (VQ-VAE / vision transformer)",
+                                         variable=self.cache_var)
         self.cache_chk.grid(row=n, column=0, sticky="w", padx=(20, 10), pady=2)
         self.cache_lbl = ttk.Label(f, text="", foreground="gray30")
         self.cache_lbl.grid(row=n, column=1, columnspan=3, sticky="w", pady=2)

@@ -82,9 +82,21 @@ Optional Coulter association (--coulter <csv>):
 Output:
     <superdir>/YYYYMMDD.HHMMSS_compiled/
         experiment_data.xlsx — shareable workbook (one sheet per sample)
+        vit_cache/           — the vision transformer cache (default on; --no-vit):
+                               every sample's gated cells merged into one
+                               smr_vision input (CELLGROUPED hdf5 + metadata
+                               parquet + samples.tsv, and fl_strips.h5 for stain
+                               samples). See vit_cache.py.
         concat_vqvae_cache.pt                  — every discovered sample's stage-2
         concat_vqvae_cache_metadata.parquet      VQ-VAE crop cache, gated (see
                                                  Gating) and concatenated
+                                                 (default off; --vqvae)
+
+Stain samples: an annotation column named fl_stain marks a sample whose FL
+channel held a cell stain (or nothing) instead of dextran (empty or 'dextran'
+= dextran). Such a sample has no volume, so the vision transformer cache keeps
+its cells with a matched SMR mass passing the mass gates (no volume gate), and
+cuts their FL strips from the raw *_VolumeImages_NNN.bin files.
 
 Images are carried by the crop-cache pair alone. Earlier versions also wrote an
 images.h5 of full per-transit BF frames read from the stage-1 CELLGROUPED file;
@@ -99,7 +111,7 @@ is kept as `cell_id_source`, which is what the workbook's pair_cell_id /
 vol_cell_id hold, so a crop joins to its sheet row on (sample_name,
 cell_id_source). Gating (_gate_cache_rows) reads the source parquets, so it
 still matches on the integer. Samples without a cache are simply absent;
---no-vqvae skips the pair entirely.
+without --vqvae (the default) the pair is not written.
 
 experiment_data.xlsx layout:
     metadata sheet   — one row per sample; sample_name, sheet_name (the sample's
@@ -156,7 +168,8 @@ satisfied. The original sample directory name is preserved alongside it.
 Usage:
     python compile_experiment.py <superdir>
     python compile_experiment.py <superdir> --coulter <coulter_csv>
-    python compile_experiment.py <superdir> --no-vqvae    # skip the crop caches
+    python compile_experiment.py <superdir> --vqvae       # also the VQ-VAE crop cache
+    python compile_experiment.py <superdir> --no-vit      # no vision transformer cache
 """
 import argparse
 import json
@@ -186,13 +199,14 @@ import concat_vqvae_caches as cvc
 import density_categories
 import run_pairing
 import tk_gc
+import vit_cache
 
 
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
-def parse_cli_args() -> tuple[Path, Path | None, bool]:
+def parse_cli_args() -> tuple[Path, Path | None, bool, bool]:
     parser = argparse.ArgumentParser(
         description="Compile per-sample experiment data into a shareable workbook."
     )
@@ -204,11 +218,17 @@ def parse_cli_args() -> tuple[Path, Path | None, bool]:
                              'GUI so each sample can be associated with a '
                              'Coulter column, recorded as a label in the '
                              'metadata sheet. Volumes are not calibrated.')
-    parser.add_argument('--no-vqvae', action='store_true',
-                        help='Skip the concatenated VQ-VAE crop cache '
-                             '(concat_vqvae_cache.pt + its metadata parquet). '
-                             'The merge streams every sample\'s stage-2 cache, '
-                             'so the output can be many gigabytes.')
+    # The same defaults as the analysis wizard's "ML caches" choice: the vision
+    # transformer cache on, the VQ-VAE crop cache off.
+    parser.add_argument('--vqvae', action=argparse.BooleanOptionalAction, default=False,
+                        help='Write the concatenated VQ-VAE crop cache '
+                             '(concat_vqvae_cache.pt + its metadata parquet; '
+                             'default: no). The merge streams every sample\'s '
+                             'stage-2 cache, so the output can be many gigabytes.')
+    parser.add_argument('--vit', action=argparse.BooleanOptionalAction, default=True,
+                        help='Write the vision transformer cache (vit_cache/: a '
+                             'merged CELLGROUPED hdf5 + parquet + samples.tsv for '
+                             'smr_vision; default: yes).')
     args = parser.parse_args()
     p = Path(args.superdir)
     if not p.is_dir():
@@ -218,7 +238,7 @@ def parse_cli_args() -> tuple[Path, Path | None, bool]:
         coulter_path = Path(args.coulter)
         if not coulter_path.is_file():
             raise FileNotFoundError(f"Coulter file not found: {coulter_path}")
-    return p, coulter_path, not args.no_vqvae
+    return p, coulter_path, args.vqvae, args.vit
 
 
 # ---------------------------------------------------------------------------
@@ -342,8 +362,7 @@ def _matched_mass_keep(idx: np.ndarray, mass_keep: np.ndarray):
     valid = the index points at a mass row (unmatched cells carry -1), passed =
     valid and that mass row passes the mass-table gates (mass_keep).
     """
-    valid = (idx >= 0) & (idx < len(mass_keep))
-    return valid & mass_keep[np.where(valid, idx, 0)], valid
+    return vit_cache.matched_mass_keep(idx, mass_keep)
 
 
 def _gate_cache_rows(gates: dict, mass_df, block: str | None,
@@ -374,28 +393,13 @@ def _gate_cache_rows(gates: dict, mass_df, block: str | None,
     """
     if cellgrouped_path is None:
         raise ValueError('no CELLGROUPED hdf5 to evaluate the gates on')
-    table = ('analysis/density/cells' if block == 'paired'
-             else 'analysis/volume/cells')
-    with h5py.File(cellgrouped_path, 'r') as f:
-        if table not in f:
-            raise ValueError(f'{cellgrouped_path.name} has no {table} table')
-        cells = f[table][:]
-
-    status_ok = (cells['status_code'] == b'ok' if block is not None
-                 else np.ones(len(cells), bool))
-    keep = status_ok & range_mask(cells['volume_fl'], gates.get(VOLUME_GATE_KEY))
-    mass_gates = {k: g for k, g in gates.items() if k in MASS_GATE_KEYS}
-    if block == 'paired' and mass_gates:
-        if mass_df is None:
-            raise ValueError('mass-table gates but no mass CSV to evaluate them on')
-        passed, _valid = _matched_mass_keep(
-            cells['matched_peak_index'], mass_gate_mask(mass_df, mass_gates))
-        keep &= passed
+    # The cell rule is shared with the vision transformer cache (vit_cache.py).
+    kept, status_ok = vit_cache.kept_cell_ids(gates, mass_df, block, cellgrouped_path)
 
     cache_ids = pq.read_table(str(src.parquet_path), columns=['cell_id']) \
                   .column('cell_id').to_numpy()
-    n_status_dropped = int((~np.isin(cache_ids, cells['cell_id'][status_ok])).sum())
-    return np.isin(cache_ids, cells['cell_id'][keep]), n_status_dropped
+    n_status_dropped = int((~np.isin(cache_ids, status_ok)).sum())
+    return np.isin(cache_ids, kept), n_status_dropped
 
 
 def _apply_gates(name: str, gates: dict, mass_df, pairing_df, volume_df):
@@ -656,6 +660,11 @@ def compile_experiment(superdir: Path) -> list[dict]:
 
         sample_records.append({
             'name':        name,
+            'sample_dir':  sample_dir,
+            # Kept for the vision transformer cache, which applies its cell rule
+            # (stain samples differ) only once annotations are known.
+            'cellgrouped_path': paths['cellgrouped_path'],
+            'mass_df_ungated':  mass_df_ungated,
             'mass_df':     mass_df,
             'volume_df':   volume_df,
             'has_volume':  has_volume,
@@ -939,6 +948,13 @@ class CompileAnnotationWindow(ttk.Frame):
         self._restore_label = tk.Label(self, text='', fg='#14532d', anchor='w',
                                        justify='left')
         self._restore_label.pack(fill=tk.X, padx=10, pady=(0, 2))
+        tk.Label(self, fg='#555', anchor='w', justify='left',
+                 text=(f'Stain samples (the FL channel held a cell stain, or nothing, '
+                       f'instead of dextran): add a column named {vit_cache.FL_STAIN_COL} '
+                       f'and enter the stain (e.g. calcein, none); empty = dextran. The '
+                       f'vision transformer cache then keeps their cells without a volume '
+                       f'and cuts their FL strips from the raw files.')
+                 ).pack(fill=tk.X, padx=10, pady=(0, 2))
 
         # 'clam' renders Treeview row-tag backgrounds reliably (the macOS aqua
         # theme ignores them), which the zebra striping below relies on.
@@ -1720,7 +1736,8 @@ def _build_paired_block(pairing_df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def _build_readme_df(timestamp: str, has_vqvae: bool = False) -> pd.DataFrame:
+def _build_readme_df(timestamp: str, has_vqvae: bool = False,
+                     has_vit: bool = False) -> pd.DataFrame:
     """Two-column (Field, Value) sheet documenting units and the read recipe."""
     rows = [
         ('Compiled',        timestamp),
@@ -1825,6 +1842,31 @@ def _build_readme_df(timestamp: str, has_vqvae: bool = False) -> pd.DataFrame:
             ('',            'rows = md[md.sample_name == name].cache_row.values'),
             ('',            'crops = bf[rows]   # (n, 1, S, S) uint8'),
         ]
+    if has_vit:
+        rows += [
+            ('Vision transformer cache',
+                            f'{vit_cache.BUNDLE_DIRNAME}/ beside this workbook: the '
+                            'samples\' CELLGROUPED hdf5 + metadata parquet merged into '
+                            'one smr_vision input, with samples.tsv (smr_vision\'s sample '
+                            'sheet, from these annotations) and, when some sample is a '
+                            'stain sample, fl_strips.h5. Copy the folder to the cluster, '
+                            'then: smr_vision init <run dir> --hdf5 '
+                            '<folder>/<experiment>_CELLGROUPED.hdf5'),
+            ('vit cache cells',
+                            'Only samples whose metadata row has has_vit = True, and '
+                            'every frame of the cells they keep: dextran samples keep '
+                            'the PAIRED block\'s cells (see Gating); stain samples '
+                            '(meta_fl_stain set and not "dextran") keep cells with a '
+                            'matched SMR mass passing the mass gates, with no volume '
+                            'gate. n_vit_ungated / n_vit_gated count frames in the '
+                            'sample\'s hdf5 / in the cache.'),
+            ('vit cache ids',
+                            'condition = sample_name. cell_id is renumbered to be '
+                            'unique across samples (an integer); the parquet keeps the '
+                            'sample\'s own id as cell_id_source, so a cell matches its '
+                            'sheet row on (sample_name, cell_id_source) = '
+                            '(sample_name, pair_cell_id).'),
+        ]
     return pd.DataFrame(rows, columns=['Field', 'Value'])
 
 
@@ -1870,8 +1912,12 @@ def _write_output(superdir: Path, sample_records: list,
                   save_vqvae: bool = True,
                   column_sources: dict | None = None,
                   progress=None,
-                  run_pairs: dict | None = None) -> Path:
-    """`column_sources`: {annotation column: sample-name parser rule} for
+                  run_pairs: dict | None = None,
+                  save_vit: bool = False) -> Path:
+    """`save_vqvae` / `save_vit`: write the concatenated VQ-VAE crop cache /
+    the vision transformer cache (vit_cache.py; a sample's fl_stain annotation
+    column, if any, marks it a stain sample there).
+    `column_sources`: {annotation column: sample-name parser rule} for
     the columns auto-detected from sample names, listed in the README.
     `run_pairs`: {sample: {'group', 'run_type'}} from run_pairing's panel;
     written as the 'pairing' sheet when any sample has a group or run type.
@@ -1902,6 +1948,27 @@ def _write_output(superdir: Path, sample_records: list,
                                  else _plan_vqvae(sample_records))
     vqvae_names = set(vqvae_samples)
 
+    categories = density_categories.sample_categories(superdir)
+
+    # The vision transformer cache is planned (tables only) before anything is
+    # written, so a problem — e.g. a stain sample's raw files missing — stops
+    # the compile with nothing half-written.
+    vit_plan = None
+    if save_vit:
+        report(0.01, 'Planning the vision transformer cache')
+        print("\nPlanning the vision transformer cache...")
+        vit_plan = vit_cache.plan(superdir.name, sample_records, annotations, custom_cols,
+                                  checkbox_cols, categories, log=print)
+        if vit_plan is None:
+            print("  [warn] no sample can go in the vision transformer cache")
+        else:
+            for name, why in vit_plan.skipped:
+                print(f"  [skip] {name}: {why}")
+            stains = ', '.join(f'{s.name} ({s.stain})' for s in vit_plan.stain_samples)
+            print(f"  {len(vit_plan.samples)} sample(s), {vit_plan.n_frames:,} frames"
+                  + (f"; stain samples: {stains}" if stains else ''))
+    vit_counts = vit_plan.counts if vit_plan is not None else {}
+
     timestamp = datetime.now().strftime('%Y%m%d.%H%M%S')
     out_dir = superdir / f'{timestamp}_compiled'
     out_dir.mkdir()
@@ -1916,8 +1983,7 @@ def _write_output(superdir: Path, sample_records: list,
     # Density categories (calculate_baseline_density / the wizard's step 2):
     # the category each sample was imaging-analysed in and that category's
     # mean density, i.e. the media density its PAIRED absolute densities were
-    # computed with.
-    categories = density_categories.sample_categories(superdir)
+    # computed with (`categories`, read above).
     pairing_df = run_pairing.pairing_sheet(
         run_pairs or {}, sheet_names, [rec['name'] for rec in sample_records],
         categories=categories)
@@ -1935,6 +2001,7 @@ def _write_output(superdir: Path, sample_records: list,
             'has_pairing':       rec['pairing_df'] is not None,
             'has_gate':          rec['gates'] is not None,
             'has_vqvae':         rec['name'] in vqvae_names,
+            'has_vit':           rec['name'] in vit_counts,
         }
         cat_name, cat_mean = categories.get(name, ('', None))
         entry['density_category'] = cat_name
@@ -1947,6 +2014,9 @@ def _write_output(superdir: Path, sample_records: list,
             n0, n1 = rec['gate_counts'].get(blk, (float('nan'), float('nan')))
             entry[f'n_{blk}_ungated'] = n0
             entry[f'n_{blk}_gated'] = n1
+        # Frames (not cells) in the sample's hdf5 / in the vision transformer cache.
+        n0, n1 = vit_counts.get(name, (float('nan'), float('nan')))
+        entry['n_vit_ungated'], entry['n_vit_gated'] = n0, n1
         entry['coulter_column'] = pairing.get(name, '')
         # Append custom annotation columns (checkbox cols normalised to yes/no),
         # prefixed meta_ so they're identifiable (e.g. by other tools keying off
@@ -1975,9 +2045,11 @@ def _write_output(superdir: Path, sample_records: list,
     _EXCEL_MAX_ROWS = 1_048_576   # incl. the header row
 
     # Rough split of the work for the progress bar: the workbook is most of
-    # it unless a crop cache follows.
+    # it unless caches follow; the vision transformer cache gets the last part.
     has_cache = save_vqvae and vqvae_plan is not None
-    wb_end = 0.45 if has_cache else 0.95
+    has_vit = vit_plan is not None
+    wb_end = 0.25 if has_cache and has_vit else 0.45 if has_cache or has_vit else 0.95
+    vq_end = 0.6 if has_cache and has_vit else 0.99
 
     with pd.ExcelWriter(str(xlsx_path), engine='openpyxl') as xw:
         meta_df.to_excel(xw, sheet_name='metadata', index=False)
@@ -2019,7 +2091,8 @@ def _write_output(superdir: Path, sample_records: list,
                 blk.to_excel(xw, sheet_name=sheet, index=False, startcol=startcol)
                 startcol += len(blk.columns) + 1   # +1 blank spacer column
 
-        readme_df = _build_readme_df(timestamp, vqvae_plan is not None)
+        readme_df = _build_readme_df(timestamp, vqvae_plan is not None,
+                                     vit_plan is not None)
         sources = {c: s for c, s in (column_sources or {}).items() if c in custom_cols}
         if sources:
             readme_df = pd.concat([readme_df, pd.DataFrame(
@@ -2046,7 +2119,7 @@ def _write_output(superdir: Path, sample_records: list,
 
     if not save_vqvae:
         if any(r.get('vqvae_src') for r in sample_records):
-            print("Skipping the concatenated VQ-VAE crop cache (--no-vqvae)")
+            print("Skipping the concatenated VQ-VAE crop cache (not selected)")
     elif vqvae_plan is not None:
         # plan.usable preserves the order the sources were collected in, which
         # is the (possibly reordered) sample_records order, so the concatenated
@@ -2055,13 +2128,22 @@ def _write_output(superdir: Path, sample_records: list,
               f"({vqvae_plan.total_rows:,} rows) -> {out_dir.name}/")
         result = cvc.run_concat(
             vqvae_plan, out_dir, log=lambda m: print(f"  {m}"),
-            progress=lambda f, text: report(wb_end + (0.99 - wb_end) * f,
+            progress=lambda f, text: report(wb_end + (vq_end - wb_end) * f,
                                             f'{text} ({vqvae_plan.total_rows:,} crops)'))
         cvc.summarize(vqvae_plan, result,
                       len(vqvae_plan.usable) + len(vqvae_plan.skipped))
         if result.problems:
             print("  [warn] the crop cache failed its own consistency check "
                   "(see above); the workbook is unaffected.")
+
+    if has_vit:
+        start = vq_end if has_cache else wb_end
+        print(f"\nWriting the vision transformer cache ({vit_plan.n_frames:,} frames) "
+              f"-> {out_dir.name}/{vit_cache.BUNDLE_DIRNAME}/")
+        bundle = vit_cache.write(
+            vit_plan, out_dir, sample_records, log=print,
+            progress=lambda f, text: report(start + (0.99 - start) * f, text))
+        print(f"  {vit_cache.summary_text(bundle)}")
 
     report(1.0, 'Done')
     return out_dir
@@ -2072,7 +2154,7 @@ def _write_output(superdir: Path, sample_records: list,
 # ---------------------------------------------------------------------------
 
 def main():
-    superdir, coulter_path, save_vqvae = parse_cli_args()
+    superdir, coulter_path, save_vqvae, save_vit = parse_cli_args()
     print(f"Compiling {superdir.name}...")
     records = compile_experiment(superdir)
     if not records:
@@ -2101,7 +2183,8 @@ def main():
 
         _write_output(superdir, records, pairing,
                       annotations, custom_cols, checkbox_cols, ordered_samples,
-                      save_vqvae, column_sources=aw.column_sources)
+                      save_vqvae, column_sources=aw.column_sources,
+                      save_vit=save_vit)
         ann_root.destroy()
 
     ann_root = tk.Tk()
@@ -2127,7 +2210,9 @@ def build_embedded_page(parent: tk.Widget, *,
                         records_provider=None,
                         on_busy=None,
                         on_compiled=None,
-                        pair_runs=False) -> ttk.Frame:
+                        pair_runs=False,
+                        save_vqvae=False,
+                        save_vit=True) -> ttk.Frame:
     """
     Build this tool's discover-and-compile UI as a Frame suitable for
     embedding in a larger application, e.g. a wizard page.
@@ -2169,13 +2254,22 @@ def build_embedded_page(parent: tk.Widget, *,
     host can offer the choice elsewhere); after changing it, call the
     returned frame's `refresh_pair_runs()` to relabel an open table's Done.
 
+    `save_vqvae` / `save_vit` choose the ML caches written beside the workbook
+    (the VQ-VAE crop cache, off by default; the vision transformer cache for
+    smr_vision, on by default). Like `pair_runs`, each may be a bool or a
+    callable() -> bool, read when the write starts. on_compiled's info also
+    gets `caches`: the names of the caches selected.
+
     The returned frame has `primary_action()` (Discover, or Done / Compile
     on whichever table is open) and `is_busy()` for a host's shortcuts.
     """
     page = ttk.Frame(parent)
 
+    def _flag(value) -> bool:
+        return bool(value() if callable(value) else value)
+
     def _pairing() -> bool:
-        return bool(pair_runs() if callable(pair_runs) else pair_runs)
+        return _flag(pair_runs)
 
     def _done_text() -> str:
         return 'Next: pair runs →' if _pairing() else 'Done'
@@ -2274,7 +2368,6 @@ def build_embedded_page(parent: tk.Widget, *,
             _set_status(f'No sample data found under {superdir}.')
             return
 
-        save_vqvae = True
         pair_panel: list = []    # the RunPairingPanel, once built
 
         def on_result(completed, pairing, annotations, custom_cols,
@@ -2312,6 +2405,9 @@ def build_embedded_page(parent: tk.Widget, *,
                     'Coulter associations. ' if not completed else '')
             column_sources = dict(aw.column_sources)
             run_groups = len({a['group'] for a in (run_pairs or {}).values() if a['group']})
+            want_vqvae, want_vit = _flag(save_vqvae), _flag(save_vit)
+            caches = ([n for n, on in (('vision transformer', want_vit),
+                                       ('VQ-VAE', want_vqvae)) if on])
             _set_status(f'{note}Compiling…', kind='progress')
             _set_busy(True)
 
@@ -2324,10 +2420,10 @@ def build_embedded_page(parent: tk.Widget, *,
                 try:
                     out = _write_output(
                         superdir, records, pairing, annotations, custom_cols,
-                        checkbox_cols, ordered_samples, save_vqvae,
+                        checkbox_cols, ordered_samples, want_vqvae,
                         column_sources=column_sources,
                         progress=lambda f, text: msgs.put(('progress', f, text)),
-                        run_pairs=run_pairs)
+                        run_pairs=run_pairs, save_vit=want_vit)
                     msgs.put(('done', out))
                 except Exception as exc:   # reported in the page, not just a traceback
                     import traceback
@@ -2372,7 +2468,8 @@ def build_embedded_page(parent: tk.Widget, *,
                             'checkbox_cols': sorted(checkbox_cols),
                             'coulter_pairs': sum(1 for v in pairing.values() if v),
                             'completed': completed,
-                            'run_groups': run_groups})
+                            'run_groups': run_groups,
+                            'caches': caches})
                     except Exception as exc:
                         print(f'  [warn] on_compiled failed: {exc}')
                 if on_done is not None:
