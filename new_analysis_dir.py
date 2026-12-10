@@ -162,6 +162,7 @@ class NewAnalysisPanel(ttk.Frame):
         super().__init__(parent, padding=12)
         self.name = None
         self.data_dir = None
+        self.raw_dir = None  # the raw data dir the copy step is showing
         self.rows = []  # (target, enabled BooleanVar, candidates, Combobox|None, size Label)
         self.size_cache = {}
         self.skipped = []  # source files the last copy left out (see skipped_files)
@@ -243,8 +244,33 @@ class NewAnalysisPanel(ttk.Frame):
         self.create_btn = ttk.Button(f, text="Create",
                                      command=lambda: self.create(self._var_raw_dir()))
         self.create_btn.grid(row=2, column=0, columnspan=2, sticky="w", pady=(8, 0))
-        self.raw_dir_var.trace_add("write", lambda *_: self.refresh_preview())
+        self.raw_dir_var.trace_add("write", lambda *_: self._raw_dir_changed())
         self.refresh_preview()
+
+    def _raw_dir_changed(self):
+        """Embedded mode: a different experiment in the shared dir starts over
+        at Create, so the copy step never shows (and logs to) the previous one."""
+        if self.data_dir is not None and not self.is_busy():
+            new = self._var_raw_dir()
+            if new is None or self.raw_dir is None or not _same_path(new, self.raw_dir):
+                self.reset()
+        self.refresh_preview()
+
+    def reset(self):
+        """Back to step 1 (nothing created yet in this panel)."""
+        if self.is_busy():
+            return
+        self.name = self.data_dir = self.raw_dir = None
+        self.rows = []
+        self.jobs = []
+        self.skipped = []
+        for w in self.disc.winfo_children():
+            w.destroy()
+        for attr in ("copy_btn", "cache_chk"):
+            if hasattr(self, attr):
+                delattr(self, attr)
+        self.created_lbl.config(text="")
+        self.pick.grid()
 
     def _var_raw_dir(self):
         text = self.raw_dir_var.get().strip()
@@ -333,6 +359,7 @@ class NewAnalysisPanel(ttk.Frame):
     def show_discovery(self, raw_dir):
         for w in self.disc.winfo_children():
             w.destroy()
+        self.raw_dir = raw_dir
         self.rows = []
         f = self.disc
         f.columnconfigure(1, weight=1)
@@ -550,6 +577,10 @@ class NewAnalysisPanel(ttk.Frame):
             self.cancel.set()
             return
         self._quit()
+
+
+def _same_path(a, b):
+    return os.path.normcase(os.path.normpath(str(a))) == os.path.normcase(os.path.normpath(str(b)))
 
 
 def build_embedded_page(parent, *, raw_dir_var, on_close=None, on_created=None,

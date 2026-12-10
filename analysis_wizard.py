@@ -1510,12 +1510,15 @@ def main():
              superdir=raw_dir)
 
     def _dir_copied(data_dir, jobs):
-        sd = _superdir_path()
+        # The experiment copied from, not whatever the shared field says now.
+        raw = getattr(pages.get('new_dir'), 'raw_dir', None)
+        sd = Path(raw) if raw is not None and Path(raw).is_dir() else None
         details = [f'{Path(src).name} → {Path(dst)}' for src, dst in jobs]
         skipped = getattr(pages.get('new_dir'), 'skipped', [])
         if skipped:
             details.append('left out: ' + ', '.join(Path(p).name for p in skipped))
-        _log('Copied into the analysis dir', str(data_dir), details, superdir=sd)
+        if sd is not None:
+            _log('Copied into the analysis dir', str(data_dir), details, superdir=sd)
         # The log travels with the data (copied after its own entry).
         if sd is not None and analysis_log.log_path(sd).is_file():
             try:
