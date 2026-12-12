@@ -133,7 +133,10 @@ experiment_data.xlsx layout:
                        single header row. Columns are prefixed so the blocks
                        can be split again in code (df.filter(like='pair_')
                        etc.):
-                         MASS   (mass_) every SMR cell: mass_pg (+ other mass cols)
+                         MASS   (mass_) every SMR cell: mass_pg (+ other mass cols;
+                                        mass_cell_id = the imaged cell matched
+                                        to the peak, from analysis/mass/cells,
+                                        when there is a CELLGROUPED hdf5)
                          PAIRED (pair_) matched cells only (status_code=='ok'
                                         in analysis/density/cells), every
                                         field of that hdf5 row mirrored
@@ -1710,9 +1713,47 @@ def _build_volume_block(volume_df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def _build_mass_block(mass_df: pd.DataFrame) -> pd.DataFrame:
-    """MASS block (mass_-prefixed) — the full SMR mass distribution."""
+def _mass_row_cell_ids(cellgrouped_path, n_rows: int) -> np.ndarray | None:
+    """
+    Per mass-CSV row (ungated row order), the CELLGROUPED cell_id of the
+    imaged cell matched to that SMR peak, NaN where none. A cell counts when
+    analysis/mass/cells has matched_peak_index >= 0 and matched_peak_mass_pg
+    > 0 (the vision transformer cache's stain-sample rule). None when there is
+    no hdf5 or no analysis/mass/cells table. A peak claimed by more than one
+    cell gets NaN (ambiguous) and a warning.
+    """
+    if cellgrouped_path is None:
+        return None
+    with h5py.File(cellgrouped_path, 'r') as f:
+        if 'analysis/mass/cells' not in f:
+            return None
+        cells = f['analysis/mass/cells'][:]
+    idx = cells['matched_peak_index'].astype(np.int64)
+    ok = (idx >= 0) & (idx < n_rows) & (cells['matched_peak_mass_pg'] > 0)
+    out = np.full(n_rows, np.nan)
+    out[idx[ok]] = cells['cell_id'][ok]
+    rows, counts = np.unique(idx[ok], return_counts=True)
+    dup = rows[counts > 1]
+    if len(dup):
+        out[dup] = np.nan
+        print(f"  [warn] {Path(cellgrouped_path).name}: {len(dup)} SMR peak(s) matched to "
+              f"more than one imaged cell; their mass_cell_id is left empty")
+    return out
+
+
+def _build_mass_block(mass_df: pd.DataFrame, cellgrouped_path=None,
+                      n_ungated: int | None = None) -> pd.DataFrame:
+    """MASS block (mass_-prefixed) — the full SMR mass distribution.
+
+    With the sample's CELLGROUPED hdf5, also mass_cell_id: the imaged cell
+    matched to each row's peak (NaN for peaks with no imaged cell). mass_df
+    is the gated table, whose index is still the mass-CSV row (= peak index);
+    n_ungated is the CSV's row count."""
+    ids = _mass_row_cell_ids(cellgrouped_path,
+                             len(mass_df) if n_ungated is None else n_ungated)
     out = mass_df.reset_index(drop=True).copy()
+    if ids is not None:
+        out['cell_id'] = ids[mass_df.index.to_numpy()]
     out.columns = [f'mass_{c}' for c in out.columns]
     return out
 
@@ -1750,7 +1791,11 @@ def _build_readme_df(timestamp: str, has_vqvae: bool = False,
                             'including vol_volume_fl (already calibrated, '
                             'femtoliters).'),
         ('MASS block',      'Columns mass_* — every SMR cell: mass_mass_pg '
-                            '(+ any other columns from the mass CSV).'),
+                            '(+ any other columns from the mass CSV). When the '
+                            'sample has a CELLGROUPED hdf5, mass_cell_id is the '
+                            'imaged cell matched to that SMR peak (its '
+                            'analysis/mass/cells cell_id, the same id space as '
+                            'pair_cell_id), empty for peaks with no imaged cell.'),
         ('PAIRED block',    'Columns pair_* — cells matched between SMR and FXM '
                             '(status_code==\'ok\' in the CELLGROUPED hdf5\'s '
                             'analysis/density/cells table; unmatched/invalid cells '
@@ -2069,7 +2114,10 @@ def _write_output(superdir: Path, sample_records: list,
             if rec['volume_df'] is not None:
                 blocks.append(_build_volume_block(rec['volume_df']))
             if rec['mass_df'] is not None:
-                blocks.append(_build_mass_block(rec['mass_df']))
+                ungated = rec.get('mass_df_ungated')
+                blocks.append(_build_mass_block(
+                    rec['mass_df'], rec.get('cellgrouped_path'),
+                    None if ungated is None else len(ungated)))
             if rec['pairing_df'] is not None:
                 blocks.append(_build_paired_block(rec['pairing_df']))
 
