@@ -233,6 +233,53 @@ def _find_latest_mass_csv(sample_dir: Path) -> Path | None:
     return None
 
 
+def _data_fingerprint(superdir: Path) -> tuple:
+    """
+    A cheap summary of the files discovery reads (each sample's mass CSV and
+    newest imaging run's CELLGROUPED hdf5 / legacy ProcessedVolumes csv):
+    (sample, file name, size, mtime) tuples. Only listdir + stat, no data
+    reads, so it can be compared on every visit to see whether a re-scan
+    would find anything new (e.g. imaging analysis finished meanwhile).
+    """
+    run_dir_pattern = re.compile(r'\d{8}\.\d{6}_imaging_fxm_results$')
+    volume_suffixes = ('_CELLGROUPED.hdf5', '_ProcessedVolumes.csv')
+    entries = []
+
+    def add(sample, path):
+        try:
+            st = path.stat()
+        except OSError:
+            return
+        entries.append((sample, f'{path.parent.name}/{path.name}',
+                        st.st_size, st.st_mtime_ns))
+
+    try:
+        sample_dirs = sorted(d for d in superdir.iterdir() if d.is_dir())
+    except OSError:
+        return ()
+    for sample_dir in sample_dirs:
+        try:
+            mass_csv = _find_latest_mass_csv(sample_dir)
+            if mass_csv is not None:
+                add(sample_dir.name, mass_csv)
+            run_dirs = sorted(d for d in sample_dir.iterdir()
+                              if d.is_dir() and run_dir_pattern.match(d.name))
+            if not run_dirs:
+                continue
+            run_dir = run_dirs[-1]
+            stage2 = run_dir / 'stage2_analysis'
+            for folder in (run_dir, stage2):
+                if not folder.is_dir():
+                    continue
+                for f in sorted(folder.iterdir()):
+                    if (f.is_file() and not is_appledouble(f)
+                            and f.name.endswith(volume_suffixes)):
+                        add(sample_dir.name, f)
+        except OSError:
+            continue
+    return tuple(entries)
+
+
 def _discover_bm_tables(superdir: Path) -> dict:
     """
     Loads the full per-cell mass CSV (not just mass_pg) for each sample
@@ -848,6 +895,11 @@ class MultiAttributeGatingPanel(tk.Frame):
             self._draw_idle_attr(key)
         self._update_overall_retained()
         self._refresh_list()
+
+    def has_progress(self) -> bool:
+        """Whether any sample's gate has been applied (and would be lost by
+        rebuilding the panel from a fresh scan)."""
+        return bool(self._cutoffs)
 
     # -- attribute cell construction -------------------------------------
 
@@ -1510,8 +1562,21 @@ def build_embedded_page(parent: tk.Widget, *,
     status_var = tk.StringVar(value='')
     ttk.Label(page, textvariable=status_var, foreground='#a00').pack(fill=tk.X, padx=8)
 
+    # Shown when the files on disk changed since the last scan but gates have
+    # already been applied, so a rebuild (which discards them) is the user's call.
+    stale_banner = ttk.Frame(page)
+    stale_label = ttk.Label(
+        stale_banner, foreground='#8a5a00', wraplength=700, justify='left',
+        text='New or updated analysis results were found on disk since this page '
+             'loaded. Reloading shows them but discards gates you have applied '
+             'and not yet finalized.')
+    stale_label.pack(side=tk.LEFT, padx=(0, 8))
+
     panel_container = ttk.Frame(page)
     panel_container.pack(fill=tk.BOTH, expand=True, padx=8, pady=(4, 8))
+
+    # What the last discovery scanned: {'key': normalized dir, 'fp': fingerprint}.
+    scanned = {'key': None, 'fp': None}
 
     def _discover():
         if any(getattr(c, '_writing', False) for c in panel_container.winfo_children()):
@@ -1522,6 +1587,8 @@ def build_embedded_page(parent: tk.Widget, *,
         for child in panel_container.winfo_children():
             child.destroy()
         status_var.set('')
+        stale_banner.pack_forget()
+        scanned['key'] = scanned['fp'] = None
 
         superdir_text = superdir_var.get().strip()
         if not superdir_text:
@@ -1532,6 +1599,10 @@ def build_embedded_page(parent: tk.Widget, *,
             status_var.set(f'Directory not found: {superdir}')
             return
 
+        # Fingerprint before scanning, so a file that changes mid-scan reads
+        # as stale next time rather than being missed.
+        scanned['key'] = os.path.normcase(os.path.normpath(superdir_text))
+        scanned['fp'] = _data_fingerprint(superdir)
         mass_data, volume_data, paired_data = _discover_combined(superdir)
         columns = sorted(mass_data.keys() | volume_data.keys())
         if not columns:
@@ -1597,6 +1668,32 @@ def build_embedded_page(parent: tk.Widget, *,
 
     superdir_var.trace_add('write', _schedule_auto_discover)
     _auto_discover()
+
+    ttk.Button(stale_banner, text='Reload data',
+               command=_discover).pack(side=tk.LEFT)
+
+    def refresh_if_stale():
+        """Call when the page is shown: if the files discovery reads changed
+        since the last scan, re-scan quietly when nothing has been gated yet,
+        else show a banner offering the reload (which would discard the
+        applied gates). A directory that itself changed is the auto-discover's
+        job, not this one's."""
+        if scanned['fp'] is None:
+            return
+        if any(getattr(c, '_writing', False) for c in panel_container.winfo_children()):
+            return
+        text = superdir_var.get().strip()
+        if os.path.normcase(os.path.normpath(text)) != scanned['key']:
+            return
+        if _data_fingerprint(Path(text)) == scanned['fp']:
+            return
+        if any(getattr(c, 'has_progress', lambda: False)()
+               for c in panel_container.winfo_children()):
+            stale_banner.pack(fill=tk.X, padx=8, pady=(0, 4), before=panel_container)
+        else:
+            _discover()
+
+    page.refresh_if_stale = refresh_if_stale
 
     def primary_action():
         """Finalize gating (a host's keyboard shortcut), if a panel is up."""

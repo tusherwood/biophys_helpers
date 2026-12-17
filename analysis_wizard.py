@@ -1732,7 +1732,9 @@ def main():
          'finalize_hint': 'Click "Finalize gating" below to continue.',
          'satisfied_hint': 'Every sample already has a gate file — Next keeps them; '
                            'Finalize to replace them.',
-         'on_leave': _leave_gating, 'primary': lambda: pages['gating'].primary_action()},
+         'on_leave': _leave_gating, 'primary': lambda: pages['gating'].primary_action(),
+         'on_show': lambda: pages['gating'].refresh_if_stale(),
+         'refresh': lambda: pages['gating'].refresh_if_stale()},
         {'title': 'Sample QC', 'builder': build_qc,
          'on_show': lambda: pages['qc'].refresh(),
          'primary': lambda: pages['qc'].refresh(force=True),

@@ -131,5 +131,36 @@ class CopySkipTests(unittest.TestCase):
             self.assertEqual(sorted(p.name for p in dest.iterdir()), ['experiment_data.xlsx'])
 
 
+class GatingFingerprintTests(unittest.TestCase):
+    """The gating page re-scans (or offers to) when this changes."""
+
+    def test_fingerprint_tracks_new_and_rewritten_volume_files(self):
+        import os
+        import gate_experiments_inplace as gei
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'a' / '20260101.000000_mass_results').mkdir(parents=True)
+            (root / 'a' / '20260101.000000_mass_results' / 'm.csv').write_text('x')
+            (root / 'b').mkdir()
+            before = gei._data_fingerprint(root)
+            self.assertEqual(before, gei._data_fingerprint(root))   # stable
+
+            run = root / 'b' / '20260102.030405_imaging_fxm_results'
+            run.mkdir()
+            self.assertEqual(before, gei._data_fingerprint(root))   # no result file yet
+            h5 = run / 's_CELLGROUPED.hdf5'
+            h5.write_text('x')
+            with_new = gei._data_fingerprint(root)
+            self.assertNotEqual(before, with_new)                   # sample finished
+
+            h5.write_text('xyz')                                    # re-analysed in place
+            os.utime(h5, ns=(1, 1))
+            self.assertNotEqual(with_new, gei._data_fingerprint(root))
+
+    def test_fingerprint_of_missing_dir_is_empty(self):
+        import gate_experiments_inplace as gei
+        self.assertEqual(gei._data_fingerprint(Path('no/such/dir')), ())
+
+
 if __name__ == '__main__':
     unittest.main()
